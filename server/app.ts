@@ -86,10 +86,14 @@ export function createAppServer(options: {
   });
 
   app.get('/api/health', (_req, res) => {
+    const meta = (
+      store as { getHealthMeta?: () => { degraded: boolean; reason: string | null } }
+    ).getHealthMeta?.();
     res.json({
       ok: true,
       version: APP_VERSION,
       store: store.kind,
+      firestoreDegraded: Boolean(meta?.degraded),
       serverNow: Date.now(),
     });
   });
@@ -300,7 +304,10 @@ export function createAppServer(options: {
       res.status(413).json({ error: 'TOO_LARGE', message: 'Request payload exceeds the 1 MB drawing limit.' });
       return;
     }
-    console.error('Server error:', err instanceof Error ? err.name : 'unknown');
+    console.error(
+      'Server error:',
+      err instanceof Error ? `${err.name}: ${err.message.slice(0, 200)}` : 'unknown'
+    );
     res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Something went wrong. Please retry.' });
   });
 

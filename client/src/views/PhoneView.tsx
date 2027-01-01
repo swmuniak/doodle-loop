@@ -421,7 +421,8 @@ export const PhoneView: React.FC<{
     if (!seatToken) return;
     try {
       const blob = await fetchAuthorizedAssetBlob(assetUrl, seatToken);
-      triggerBlobDownload(blob, `doodle-loop-my-drawing-step-${step}.png`);
+      const ext = blob.type === 'image/webp' ? 'webp' : 'png';
+      triggerBlobDownload(blob, `doodle-loop-my-drawing-step-${step}.${ext}`);
       onToast('Drawing downloaded!');
     } catch {
       onToast('Could not download drawing.', true);

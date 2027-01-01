@@ -221,17 +221,17 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
   const exportArtboard = useCallback(async (): Promise<StudioExport> => {
     const backing = ensureBacking();
     const hasInk = opsHaveVisibleInk(opsRef.current);
-    let dataUrl = backing.toDataURL('image/png');
+    let dataUrl = '';
     let mime: 'image/png' | 'image/webp' = 'image/png';
-    let b64 = dataUrlToBase64(dataUrl);
-    if (estimateBase64Bytes(b64) > Math.max(TARGET_IMAGE_BYTES * 2.5, 800_000)) {
-      const webpUrl = backing.toDataURL('image/webp', 0.88);
-      if (webpUrl.startsWith('data:image/webp')) {
-        dataUrl = webpUrl;
-        mime = 'image/webp';
-        b64 = dataUrlToBase64(dataUrl);
-      }
+    const webpUrl = backing.toDataURL('image/webp', 0.82);
+    if (webpUrl.startsWith('data:image/webp')) {
+      dataUrl = webpUrl;
+      mime = 'image/webp';
+    } else {
+      dataUrl = backing.toDataURL('image/png');
+      mime = 'image/png';
     }
+    const b64 = dataUrlToBase64(dataUrl);
     return {
       base64: b64,
       mime,
@@ -272,7 +272,7 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
       } catch {
         setSaveStatus('unsynced');
       }
-    }, 950);
+    }, 4000);
   }, [exportArtboard, onSaveDraft, readOnly, storageKey]);
 
   // Restore saved draft from server or localStorage once per round/step key

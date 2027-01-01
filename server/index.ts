@@ -4,6 +4,7 @@ import { createAppServer } from './app.js';
 import { FileStore } from './persistence/fileStore.js';
 import { FirestoreStore, type FirebaseConfigFile } from './persistence/firestoreStore.js';
 import { MemoryStore } from './persistence/memoryStore.js';
+import { ResilientStore } from './persistence/resilientStore.js';
 import type { PersistenceStore } from './persistence/store.js';
 
 function selectStore(): PersistenceStore {
@@ -17,7 +18,7 @@ function selectStore(): PersistenceStore {
     if (!cfg.projectId || !cfg.firestoreDatabaseId) {
       throw new Error('firebase-applet-config.json is missing projectId or firestoreDatabaseId');
     }
-    return new FirestoreStore(cfg);
+    return new ResilientStore(new FirestoreStore(cfg));
   }
 
   return new FileStore(path.resolve(process.cwd(), '.data'));

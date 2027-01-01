@@ -119,6 +119,7 @@ export class RoomManager {
   private readonly autoRevealTimers = new Map<string, NodeJS.Timeout>();
   private readonly roomCache = new Map<string, InternalRoom>();
   private readonly draftCache = new Map<string, Map<string, DraftRecord>>();
+  private readonly draftAssetCache = new Map<string, Map<string, StoredAsset>>();
   private readonly roomCodeExpiryCache = new Map<string, number>();
   private readonly reclaimPickups = new Map<string, ReclaimPickup>();
   private readonly listeners = new Set<RoomUpdateListener>();
@@ -374,6 +375,7 @@ export class RoomManager {
     this.autoRevealTimers.delete(room.roomId);
     this.roomCache.delete(room.roomId);
     this.draftCache.delete(room.roomId);
+    this.draftAssetCache.delete(room.roomId);
     this.roomCodeExpiryCache.delete(room.code);
     await this.store.deleteRoomFull(room.roomId, room.code);
     for (const l of this.listeners) l.onRoomClosed(room.roomId);
@@ -390,6 +392,7 @@ export class RoomManager {
         this.timers.delete(item.roomId);
         this.roomCache.delete(item.roomId);
         this.draftCache.delete(item.roomId);
+        this.draftAssetCache.delete(item.roomId);
         this.roomCodeExpiryCache.delete(item.code);
         await this.store.deleteRoomFull(item.roomId, item.code);
         for (const l of this.listeners) l.onRoomClosed(item.roomId);
@@ -859,22 +862,26 @@ export class RoomManager {
             throw new RoomError(400, check.code, check.message);
           }
           assetId = `ad_${seat.seatId}_${room.step}`;
-          await this.store.saveAsset(
-            room.roomId,
+          const assetMeta = {
             assetId,
-            {
-              assetId,
-              roomId: room.roomId,
-              roundId: room.roundId,
-              step: room.step,
-              seatId: seat.seatId,
-              mime: check.mime,
-              sizeBytes: rawBuf.length,
-              createdAt: now,
-              isDraft: true,
-            },
-            rawBuf
-          );
+            roomId: room.roomId,
+            roundId: room.roundId,
+            step: room.step,
+            seatId: seat.seatId,
+            mime: check.mime,
+            sizeBytes: rawBuf.length,
+            createdAt: now,
+            isDraft: true,
+          };
+          let roomDraftAssets = this.draftAssetCache.get(room.roomId);
+          if (!roomDraftAssets) {
+            roomDraftAssets = new Map();
+            this.draftAssetCache.set(room.roomId, roomDraftAssets);
+          }
+          roomDraftAssets.set(assetId, { meta: assetMeta, bytes: Buffer.from(rawBuf) });
+          if (this.store.kind !== 'firestore') {
+            await this.store.saveAsset(room.roomId, assetId, assetMeta, rawBuf);
+          }
           draft.assetId = assetId;
           draft.hasInk = !check.isBlank || opsValidHasInk;
         } else {
@@ -889,7 +896,9 @@ export class RoomManager {
         this.draftCache.set(room.roomId, roomDrafts);
       }
       roomDrafts.set(seat.seatId, draft);
-      await this.store.saveDraft(room.roomId, seat.seatId, draft);
+      if (this.store.kind !== 'firestore') {
+        await this.store.saveDraft(room.roomId, seat.seatId, draft);
+      }
       return { ok: true, draftRevision: nextRev, savedAt: now, assetId };
     });
   }
@@ -1607,6 +1616,7 @@ export class RoomManager {
             }
           }
           this.draftCache.delete(room.roomId);
+          this.draftAssetCache.delete(room.roomId);
           await this.store.deleteDraftsForRoom(room.roomId);
           room.revision++;
           await this.saveRoomUnsafe(room, prevRev);
@@ -1710,6 +1720,7 @@ export class RoomManager {
     room.pausedRemainingMs = null;
 
     this.draftCache.delete(room.roomId);
+    this.draftAssetCache.delete(room.roomId);
     await this.store.deleteDraftsForRoom(room.roomId);
     room.revision++;
     await this.saveRoomUnsafe(room);
@@ -1826,7 +1837,9 @@ export class RoomManager {
         let committedAssetId: string | undefined;
         let committedMime: 'image/png' | 'image/webp' = 'image/png';
         if (draft?.assetId && draft.hasInk) {
-          const stored = await this.store.getAsset(room.roomId, draft.assetId);
+          const stored =
+            this.draftAssetCache.get(room.roomId)?.get(draft.assetId) ??
+            (await this.store.getAsset(room.roomId, draft.assetId));
           if (stored) {
             const check = validateSubmittedImage(stored.bytes, stored.meta.mime);
             if (check.ok && !check.isBlank) {
@@ -1869,6 +1882,9 @@ export class RoomManager {
         }
       }
     }
+
+    // Free in-memory autosave draft assets once this step is sealed
+    this.draftAssetCache.delete(room.roomId);
 
     // Advance step or enter reveal
     if (room.step + 1 >= room.totalSteps) {
@@ -2012,7 +2028,9 @@ export class RoomManager {
     }
 
     // Authorize: must belong to this room
-    const stored = await this.store.getAsset(room.roomId, assetId);
+    const stored =
+      this.draftAssetCache.get(room.roomId)?.get(assetId) ??
+      (await this.store.getAsset(room.roomId, assetId));
     if (!stored || stored.meta.roomId !== room.roomId) {
       throw new RoomError(404, 'ASSET_NOT_FOUND', 'Asset not found.');
     }

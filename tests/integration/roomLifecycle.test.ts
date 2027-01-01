@@ -8,6 +8,7 @@ import { createAppServer, type AppServer } from '../../server/app.js';
 import { renderRecoveryPngBuffer } from '../../server/imageValidation.js';
 import { FileStore } from '../../server/persistence/fileStore.js';
 import { MemoryStore } from '../../server/persistence/memoryStore.js';
+import type { PersistenceStore } from '../../server/persistence/store.js';
 import type { PlayerSnapshot, TvSnapshot } from '../../shared/types.js';
 
 const servers: AppServer[] = [];
@@ -17,7 +18,7 @@ afterEach(async () => {
   }
 });
 
-async function startTestServer(store: MemoryStore | FileStore) {
+async function startTestServer(store: PersistenceStore) {
   const app = createAppServer({ store, rateLimitScale: 100 });
   servers.push(app);
   await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r));
@@ -407,5 +408,93 @@ describe('G05, G06, G07, G08, D05: Room lifecycle, secrecy, recovery & durabilit
     }, room.hostControlToken);
     expect(nextPause.status).toBe(200);
     expect(nextPause.data.snapshot.public.paused).toBe(true);
+  });
+
+  it('falls back cleanly via ResilientStore when primary hits RESOURCE_EXHAUSTED and blocks resurrection', async () => {
+    const { ResilientStore } = await import('../../server/persistence/resilientStore.js');
+    const primary = new MemoryStore();
+    Object.defineProperty(primary, 'kind', { value: 'firestore' });
+    let primarySaveCalls = 0;
+    primary.saveRoom = async () => {
+      primarySaveCalls++;
+      throw new Error('429 RESOURCE_EXHAUSTED: Quota exceeded for free daily write units');
+    };
+    const resilient = new ResilientStore(primary, 60_000);
+    const { base } = await startTestServer(resilient);
+
+    const room = (await api<{ roomId: string; code: string; hostControlToken: string }>(base, '/api/rooms', { method: 'POST' })).data;
+    expect(room.roomId).toBeTruthy();
+    expect(primarySaveCalls).toBe(1);
+
+    const health = await api<{ ok: boolean; store: string; firestoreDegraded: boolean }>(base, '/api/health');
+    expect(health.status).toBe(200);
+    expect(health.data.store).toBe('firestore');
+    expect(health.data.firestoreDegraded).toBe(true);
+
+    const p1 = (await api<{ seatId: string; seatToken: string }>(base, `/api/rooms/${room.code}/join`, {
+      method: 'POST',
+      body: JSON.stringify({ nickname: 'Lauren', avatarId: 'crayon' }),
+    })).data;
+    const p2 = (await api<{ seatId: string; seatToken: string }>(base, `/api/rooms/${room.code}/join`, {
+      method: 'POST',
+      body: JSON.stringify({ nickname: 'Weston', avatarId: 'nib' }),
+    })).data;
+    // Circuit breaker must prevent hammering primary on subsequent writes
+    expect(primarySaveCalls).toBe(1);
+
+    const startRes = await api<{ snapshot: TvSnapshot }>(base, `/api/rooms/${room.roomId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'start' }),
+    }, room.hostControlToken);
+    expect(startRes.status).toBe(200);
+    const roundId = startRes.data.snapshot.public.roundId;
+
+    await api(base, `/api/rooms/${room.roomId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'submitPrompt', roundId, step: 0, customText: 'Kite' }),
+    }, p1.seatToken);
+    await api(base, `/api/rooms/${room.roomId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'submitPrompt', roundId, step: 0, customText: 'Boat' }),
+    }, p2.seatToken);
+    await api(base, `/api/rooms/${room.roomId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'finishStep' }),
+    }, room.hostControlToken);
+
+    const draftSave = await api(base, `/api/rooms/${room.roomId}/draft`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        roundId,
+        step: 1,
+        type: 'draw',
+        imageBase64: samplePngBase64,
+        imageMime: 'image/png',
+      }),
+    }, p1.seatToken);
+    expect(draftSave.status).toBe(200);
+
+    const drawSubmit = await api<{ snapshot: PlayerSnapshot }>(base, `/api/rooms/${room.roomId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'submitDraw', roundId, step: 1, imageBase64: samplePngBase64, imageMime: 'image/png' }),
+    }, p1.seatToken);
+    expect(drawSubmit.status).toBe(200);
+    const ownAsset = drawSubmit.data.snapshot.assignment?.ownSubmittedAssetUrl;
+    expect(ownAsset).toBeTruthy();
+    const imgRes = await fetch(`${base}${ownAsset}`, { headers: { Authorization: `Bearer ${p1.seatToken}` } });
+    expect(imgRes.status).toBe(200);
+
+    // Seed primary directly to prove tombstone blocks resurrection after endRoom
+    await primary.setRoomCode(room.code, room.roomId, Date.now() + 3600_000);
+
+    const endRes = await api(base, `/api/rooms/${room.roomId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'endRoom' }),
+    }, room.hostControlToken);
+    expect(endRes.status).toBe(200);
+
+    const lookupAfter = await api<{ exists: boolean }>(base, `/api/rooms/by-code/${room.code}`);
+    expect(lookupAfter.data.exists).toBe(false);
+    expect(primarySaveCalls).toBe(1);
   });
 });

@@ -9,7 +9,8 @@ export interface FirebaseConfigFile {
   firestoreDatabaseId: string;
 }
 
-const FIRESTORE_OP_TIMEOUT_MS = 8_000;
+const FIRESTORE_READ_TIMEOUT_MS = 8_000;
+const FIRESTORE_WRITE_TIMEOUT_MS = 4_500;
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -75,7 +76,7 @@ export class FirestoreStore implements PersistenceStore {
       stateJson: JSON.stringify(room),
     };
     if (expectedRevision === undefined) {
-      await withTimeout(ref.set(payload), FIRESTORE_OP_TIMEOUT_MS, 'saveRoom');
+      await withTimeout(ref.set(payload), FIRESTORE_WRITE_TIMEOUT_MS, 'saveRoom');
       return;
     }
     await withTimeout(
@@ -89,13 +90,13 @@ export class FirestoreStore implements PersistenceStore {
         }
         tx.set(ref, payload);
       }),
-      FIRESTORE_OP_TIMEOUT_MS,
+      FIRESTORE_WRITE_TIMEOUT_MS,
       'saveRoomTx'
     );
   }
 
   async getRoom(roomId: string): Promise<InternalRoom | null> {
-    const snap = await withTimeout(this.roomDoc(roomId).get(), FIRESTORE_OP_TIMEOUT_MS, 'getRoom');
+    const snap = await withTimeout(this.roomDoc(roomId).get(), FIRESTORE_READ_TIMEOUT_MS, 'getRoom');
     if (!snap.exists) return null;
     const raw = snap.data()?.stateJson;
     if (typeof raw !== 'string') return null;
@@ -103,7 +104,7 @@ export class FirestoreStore implements PersistenceStore {
   }
 
   async getRoomIdByCode(code: string): Promise<string | null> {
-    const snap = await withTimeout(this.codeDoc(code).get(), FIRESTORE_OP_TIMEOUT_MS, 'getRoomIdByCode');
+    const snap = await withTimeout(this.codeDoc(code).get(), FIRESTORE_READ_TIMEOUT_MS, 'getRoomIdByCode');
     if (!snap.exists) return null;
     const data = snap.data();
     if (!data || typeof data.roomId !== 'string') return null;
@@ -121,13 +122,13 @@ export class FirestoreStore implements PersistenceStore {
         roomId,
         expiresAt,
       }),
-      FIRESTORE_OP_TIMEOUT_MS,
+      FIRESTORE_WRITE_TIMEOUT_MS,
       'setRoomCode'
     );
   }
 
   async deleteRoomCode(code: string): Promise<void> {
-    await withTimeout(this.codeDoc(code).delete(), FIRESTORE_OP_TIMEOUT_MS, 'deleteRoomCode').catch(() => {});
+    await withTimeout(this.codeDoc(code).delete(), FIRESTORE_WRITE_TIMEOUT_MS, 'deleteRoomCode').catch(() => {});
   }
 
   async saveDraft(roomId: string, seatId: string, draft: DraftRecord): Promise<void> {
@@ -141,13 +142,13 @@ export class FirestoreStore implements PersistenceStore {
         updatedAt: draft.updatedAt,
         draftJson: JSON.stringify(draft),
       }),
-      FIRESTORE_OP_TIMEOUT_MS,
+      FIRESTORE_WRITE_TIMEOUT_MS,
       'saveDraft'
     );
   }
 
   async getDraft(roomId: string, seatId: string): Promise<DraftRecord | null> {
-    const snap = await withTimeout(this.draftsCol(roomId).doc(seatId).get(), FIRESTORE_OP_TIMEOUT_MS, 'getDraft');
+    const snap = await withTimeout(this.draftsCol(roomId).doc(seatId).get(), FIRESTORE_READ_TIMEOUT_MS, 'getDraft');
     if (!snap.exists) return null;
     const raw = snap.data()?.draftJson;
     if (typeof raw !== 'string') return null;
@@ -155,7 +156,7 @@ export class FirestoreStore implements PersistenceStore {
   }
 
   async getDraftsForRoom(roomId: string): Promise<DraftRecord[]> {
-    const snap = await withTimeout(this.draftsCol(roomId).get(), FIRESTORE_OP_TIMEOUT_MS, 'getDraftsForRoom');
+    const snap = await withTimeout(this.draftsCol(roomId).get(), FIRESTORE_READ_TIMEOUT_MS, 'getDraftsForRoom');
     const out: DraftRecord[] = [];
     for (const doc of snap.docs) {
       const raw = doc.data()?.draftJson;
@@ -167,11 +168,11 @@ export class FirestoreStore implements PersistenceStore {
   }
 
   async deleteDraftsForRoom(roomId: string): Promise<void> {
-    const snap = await withTimeout(this.draftsCol(roomId).get(), FIRESTORE_OP_TIMEOUT_MS, 'listDraftsForDelete');
+    const snap = await withTimeout(this.draftsCol(roomId).get(), FIRESTORE_READ_TIMEOUT_MS, 'listDraftsForDelete');
     if (snap.empty) return;
     const batch = this.db.batch();
     for (const doc of snap.docs) batch.delete(doc.ref);
-    await withTimeout(batch.commit(), FIRESTORE_OP_TIMEOUT_MS, 'deleteDraftsBatch');
+    await withTimeout(batch.commit(), FIRESTORE_WRITE_TIMEOUT_MS, 'deleteDraftsBatch');
   }
 
   async saveAsset(roomId: string, assetId: string, meta: StoredAssetMeta, bytes: Buffer): Promise<void> {
@@ -183,7 +184,7 @@ export class FirestoreStore implements PersistenceStore {
           chunkCount: 0,
           bytes,
         }),
-        FIRESTORE_OP_TIMEOUT_MS,
+        FIRESTORE_WRITE_TIMEOUT_MS,
         'saveAsset'
       );
       return;
@@ -202,12 +203,12 @@ export class FirestoreStore implements PersistenceStore {
         bytes: slice,
       });
     }
-    await withTimeout(batch.commit(), FIRESTORE_OP_TIMEOUT_MS, 'saveAssetChunked');
+    await withTimeout(batch.commit(), FIRESTORE_WRITE_TIMEOUT_MS, 'saveAssetChunked');
   }
 
   async getAsset(roomId: string, assetId: string): Promise<StoredAsset | null> {
     const docRef = this.assetsCol(roomId).doc(assetId);
-    const snap = await withTimeout(docRef.get(), FIRESTORE_OP_TIMEOUT_MS, 'getAsset');
+    const snap = await withTimeout(docRef.get(), FIRESTORE_READ_TIMEOUT_MS, 'getAsset');
     if (!snap.exists) return null;
     const data = snap.data();
     if (!data) return null;
@@ -228,7 +229,7 @@ export class FirestoreStore implements PersistenceStore {
     }
     const chunksSnap = await withTimeout(
       docRef.collection('chunks').orderBy('index', 'asc').get(),
-      FIRESTORE_OP_TIMEOUT_MS,
+      FIRESTORE_READ_TIMEOUT_MS,
       'getAssetChunks'
     );
     const parts: Buffer[] = [];
@@ -241,17 +242,17 @@ export class FirestoreStore implements PersistenceStore {
   }
 
   async deleteAssetsForRoom(roomId: string): Promise<void> {
-    const snap = await withTimeout(this.assetsCol(roomId).get(), FIRESTORE_OP_TIMEOUT_MS, 'listAssetsForDelete');
+    const snap = await withTimeout(this.assetsCol(roomId).get(), FIRESTORE_READ_TIMEOUT_MS, 'listAssetsForDelete');
     if (snap.empty) return;
     for (const doc of snap.docs) {
       const chunkCount = Number(doc.data()?.chunkCount ?? 0);
       if (chunkCount > 0) {
-        const chunksSnap = await withTimeout(doc.ref.collection('chunks').get(), FIRESTORE_OP_TIMEOUT_MS, 'listChunksForDelete');
+        const chunksSnap = await withTimeout(doc.ref.collection('chunks').get(), FIRESTORE_READ_TIMEOUT_MS, 'listChunksForDelete');
         const cb = this.db.batch();
         for (const c of chunksSnap.docs) cb.delete(c.ref);
-        await withTimeout(cb.commit(), FIRESTORE_OP_TIMEOUT_MS, 'deleteChunksBatch');
+        await withTimeout(cb.commit(), FIRESTORE_WRITE_TIMEOUT_MS, 'deleteChunksBatch');
       }
-      await withTimeout(doc.ref.delete(), FIRESTORE_OP_TIMEOUT_MS, 'deleteAssetDoc');
+      await withTimeout(doc.ref.delete(), FIRESTORE_WRITE_TIMEOUT_MS, 'deleteAssetDoc');
     }
   }
 
@@ -259,7 +260,7 @@ export class FirestoreStore implements PersistenceStore {
     await this.deleteDraftsForRoom(roomId);
     await this.deleteAssetsForRoom(roomId);
     await Promise.all([
-      withTimeout(this.roomDoc(roomId).delete(), FIRESTORE_OP_TIMEOUT_MS, 'deleteRoomDoc').catch(() => {}),
+      withTimeout(this.roomDoc(roomId).delete(), FIRESTORE_WRITE_TIMEOUT_MS, 'deleteRoomDoc').catch(() => {}),
       this.deleteRoomCode(code),
     ]);
   }
@@ -271,7 +272,7 @@ export class FirestoreStore implements PersistenceStore {
         .where('expiresAt', '<=', nowMs)
         .limit(50)
         .get(),
-      FIRESTORE_OP_TIMEOUT_MS,
+      FIRESTORE_READ_TIMEOUT_MS,
       'listExpiredRoomIds'
     );
     return snap.docs.map((doc) => ({
