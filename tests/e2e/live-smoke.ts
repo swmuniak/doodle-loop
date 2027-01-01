@@ -19,9 +19,9 @@ async function req<T>(urlPath: string, init: RequestInit = {}, token?: string): 
 async function main() {
   console.log(`Smoke-testing live deployment: ${BASE}`);
 
-  const health = await req<{ ok: boolean; version: string; store: string }>('/api/health');
+  const health = await req<{ ok: boolean; version: string; store: string; firestoreDegraded?: boolean }>('/api/health');
   console.log('Health:', health.status, health.data);
-  if (health.status !== 200 || !health.data.ok || health.data.store !== 'firestore') {
+  if (health.status !== 200 || !health.data.ok || health.data.store !== 'firestore' || health.data.firestoreDegraded !== false) {
     throw new Error(`Unexpected health response: ${JSON.stringify(health)}`);
   }
 
@@ -80,6 +80,13 @@ async function main() {
     await req(`/api/rooms/${room.data.roomId}/actions`, { method: 'POST', body: JSON.stringify({ type: 'submitPrompt', roundId, step: 0, customText: `Live test phrase ${i}` }) }, players[i].seatToken);
   }
   await new Promise((r) => setTimeout(r, 2400));
+
+  // Confirm players draw their OWN selected clue at Step 1 (Telestrations rules)
+  const p0Draw = await req<{ snapshot: { assignment?: { promptText?: string } } }>(`/api/rooms/${room.data.roomId}/rejoin`, { method: 'POST' }, players[0].seatToken);
+  if (p0Draw.data.snapshot.assignment?.promptText !== 'Live test phrase 0') {
+    throw new Error(`Expected player 0 to draw own clue 'Live test phrase 0', got '${p0Draw.data.snapshot.assignment?.promptText}'`);
+  }
+  console.log('Own-clue-first DRAW assignment OK');
 
   const pngB64 = renderRecoveryPngBuffer('doodle-01').toString('base64');
   for (let i = 0; i < 3; i++) {

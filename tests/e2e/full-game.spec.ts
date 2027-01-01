@@ -308,7 +308,7 @@ async function run() {
       'A cozy cabin with glowing windows',
     ];
 
-    for (let step = 2; step <= 7; step++) {
+    for (let step = 2; step <= 8; step++) {
       await sleep(2300); // past 2s interstitial
       if (step % 2 === 0) {
         // Guess step!

@@ -393,7 +393,7 @@ export const TvView: React.FC<{
 
               {occupyingSeats.length === 2 && (
                 <p style={{ fontSize: '0.88rem', color: 'var(--ink-soft)', margin: '2px 0' }}>
-                  2-player Pass & Twist: 2 chains × 6 alternating turns ending in a drawing.
+                  2-player Pass & Twist: 2 chains × 6 alternating draw & guess turns.
                 </p>
               )}
 
@@ -492,9 +492,9 @@ export const TvView: React.FC<{
               fontSize: '0.95rem',
             }}
           >
-            <span>1. Secret phrase</span>
-            <span>→ 2. Draw it</span>
-            <span>→ 3. Guess what you see</span>
+            <span>1. Pick a clue</span>
+            <span>→ 2. Draw your clue</span>
+            <span>→ 3. Pass &amp; guess</span>
             <span>→ 4. Keep passing</span>
             <span>→ 5. Watch stories unfold on TV!</span>
           </footer>
@@ -506,10 +506,12 @@ export const TvView: React.FC<{
         <main className="tv-reveal-stage" style={{ gap: 20 }}>
           <div className="paper-sheet anim-paper-in" style={{ padding: '44px 56px', textAlign: 'center', maxWidth: 680 }}>
             <div style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(2.2rem, 5vw, 3.6rem)', color: 'var(--red)', fontWeight: 700 }}>
-              Pass it on!
+              {pub.step === 1 ? 'Time to draw!' : 'Pass it on!'}
             </div>
             <p style={{ fontSize: '1.4rem', fontWeight: 700, color: 'var(--ink)', margin: '10px 0 0' }}>
-              Next up: {pub.interstitialNextPhase === 'DRAW' ? 'Draw the phrase you get!' : 'Guess what the drawing shows!'}
+              {pub.step === 1
+                ? 'Everyone draw your own secret clue!'
+                : `Next up: ${pub.interstitialNextPhase === 'DRAW' ? 'Draw the phrase you get!' : 'Guess what the drawing shows!'}`}
             </p>
           </div>
           {canControl && interstitialStuck && (

@@ -149,9 +149,9 @@ export const LandingView: React.FC<{
           }}
         >
           {[
-            ['1. Secret Phrase', 'Pick a funny starting phrase on your phone.'],
-            ['2. Draw & Pass', 'Sketch fast with full brushes, fills, and shapes.'],
-            ['3. Guess Next', 'Only see the picture before you — no peeking!'],
+            ['1. Pick a Clue', 'Choose a simple secret clue on your phone.'],
+            ['2. Draw It First', 'Sketch your own clue, then pass it along.'],
+            ['3. Pass & Guess', 'Only see the picture or guess before you — no peeking!'],
             ['4. Big Reveal', 'Watch every story unfold step by step on TV.'],
           ].map(([title, desc]) => (
             <div key={title}>

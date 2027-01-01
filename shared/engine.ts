@@ -64,14 +64,18 @@ export function resolveModeForPlayerCount(
   return { ok: true, mode: 'full_loop' };
 }
 
+export function stepPassOffset(step: number): number {
+  return step <= 1 ? 0 : step - 1;
+}
+
 export function computeTotalSteps(mode: GameMode, playerCount: number): number {
   if (mode === 'two_player') {
-    return 6; // prompt + draw + guess + draw + guess + draw
+    return 7; // prompt + draw own + 5 alternating turns (6 draw/guess turns total)
   }
   if (mode === 'extended_loop') {
-    return playerCount * 2;
+    return playerCount * 2 + 1;
   }
-  return playerCount;
+  return playerCount + 1; // prompt + draw own + pass across every other player
 }
 
 export function stepTypeForStep(step: number): StepType {
@@ -84,7 +88,7 @@ export function authorSeatIndexForChain(
   step: number,
   playerCount: number
 ): number {
-  return (chainIndex + step) % playerCount;
+  return (chainIndex + stepPassOffset(step)) % playerCount;
 }
 
 export function chainIndexForSeat(
@@ -92,7 +96,8 @@ export function chainIndexForSeat(
   step: number,
   playerCount: number
 ): number {
-  return (((seatIndex - step) % playerCount) + playerCount) % playerCount;
+  const offset = stepPassOffset(step);
+  return (((seatIndex - offset) % playerCount) + playerCount) % playerCount;
 }
 
 export function generateRoundSchedule(

@@ -137,6 +137,13 @@ describe('G05, G06, G07, G08, D05: Room lifecycle, secrecy, recovery & durabilit
     // Wait past 2s interstitial into DRAW step 1
     await new Promise((r) => setTimeout(r, 2150));
 
+    // Confirm each player draws their OWN chosen starter clue at Step 1
+    for (let i = 0; i < 3; i++) {
+      const pSnap = (await api<{ snapshot: PlayerSnapshot }>(base, `/api/rooms/${r1.roomId}/rejoin`, { method: 'POST' }, p[i].seatToken)).data.snapshot;
+      expect(pSnap.assignment?.type).toBe('draw');
+      expect(pSnap.assignment?.promptText).toBe(secretPhrases[i]);
+    }
+
     // Check TV frames contain ZERO secret phrases!
     const allTvJson = tvFrames.join('\n');
     for (const secret of secretPhrases) {
@@ -195,9 +202,12 @@ describe('G05, G06, G07, G08, D05: Room lifecycle, secrecy, recovery & durabilit
     const wrongPlayer = await fetch(`${base}${entitledUrl}`, { headers: { Authorization: `Bearer ${p[1].seatToken}` } });
     expect(wrongPlayer.status).toBe(403);
 
-    // Finish step 2 with one skip to verify recovery path & enter REVEAL
+    // Finish step 2 (GUESS) -> interstitial -> step 3 (DRAW) -> REVEAL (totalSteps=4 for 3 players)
     await api(base, `/api/rooms/${r1.roomId}/actions`, { method: 'POST', body: JSON.stringify({ type: 'submitGuess', roundId, step: 2, text: 'A flying pizza slice' }) }, p[0].seatToken);
     await api(base, `/api/rooms/${r1.roomId}/actions`, { method: 'POST', body: JSON.stringify({ type: 'submitGuess', roundId, step: 2, text: '', explicitBlank: true }) }, p[1].seatToken);
+    await api(base, `/api/rooms/${r1.roomId}/actions`, { method: 'POST', body: JSON.stringify({ type: 'finishStep' }) }, r1.hostControlToken);
+    // Advance past interstitial into step 3 (DRAW), then finish step 3 to enter REVEAL
+    await api(base, `/api/rooms/${r1.roomId}/actions`, { method: 'POST', body: JSON.stringify({ type: 'finishStep' }) }, r1.hostControlToken);
     await api(base, `/api/rooms/${r1.roomId}/actions`, { method: 'POST', body: JSON.stringify({ type: 'finishStep' }) }, r1.hostControlToken);
 
     // Now in REVEAL — check Previous does NOT decrease disclosure boundary

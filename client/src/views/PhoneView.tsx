@@ -23,7 +23,7 @@ import { AvatarIcon } from '../components/art/AvatarIcon';
 import { DoodleLogoLight } from '../components/art/DoodleLogo';
 import { AuthorizedImg } from '../components/AuthorizedImg';
 import { ConfirmModal } from '../components/ConfirmModal';
-import { MiniScratchpad } from '../components/MiniScratchpad';
+import { WaitingFactCard } from '../components/WaitingFactCard';
 import { DrawingStudio, type StudioExport } from '../components/studio/DrawingStudio';
 import { ZoomableArt } from '../components/ZoomableArt';
 import { useRoomSocket } from '../hooks/useRoomSocket';
@@ -729,7 +729,7 @@ export const PhoneView: React.FC<{
           <p style={{ color: 'var(--ink-soft)', margin: 0 }}>
             A round is already underway in room <strong>{pub.code}</strong>. You’ll jump right in when the next game starts.
           </p>
-          <MiniScratchpad />
+          <WaitingFactCard />
         </main>
       )}
 
@@ -769,9 +769,13 @@ export const PhoneView: React.FC<{
       {/* --- INTERSTITIAL --- */}
       {!snap.waitingForNextGame && pub.phase === 'INTERSTITIAL' && (
         <main className="paper-sheet anim-paper-in" style={{ padding: 36, textAlign: 'center' }}>
-          <h1 style={{ fontSize: '2.2rem', color: 'var(--red)' }}>Pass it on!</h1>
+          <h1 style={{ fontSize: '2.2rem', color: 'var(--red)' }}>
+            {pub.step === 1 ? 'Time to draw!' : 'Pass it on!'}
+          </h1>
           <p style={{ fontWeight: 700, color: 'var(--ink-soft)' }}>
-            Get ready to {pub.interstitialNextPhase === 'DRAW' ? 'draw!' : 'guess!'}
+            {pub.step === 1
+              ? 'Draw your own secret clue!'
+              : `Get ready to ${pub.interstitialNextPhase === 'DRAW' ? 'draw!' : 'guess!'}`}
           </p>
         </main>
       )}
@@ -862,7 +866,7 @@ export const PhoneView: React.FC<{
       {/* --- DRAW --- */}
       {isDrawPhase && (
         <DrawingStudio
-          promptLabel="Draw this:"
+          promptLabel={assignment.step === 1 ? 'Draw your clue:' : 'Draw this:'}
           promptText={assignment.promptText ?? ''}
           promptIsRecovery={assignment.promptIsRecovery}
           timerText={formatSeconds(countdown.remainingSec)}
@@ -949,11 +953,13 @@ export const PhoneView: React.FC<{
         (pub.phase === 'CHOOSE' || pub.phase === 'DRAW' || pub.phase === 'GUESS') &&
         assignment?.submitted && (
           <main className="paper-sheet anim-paper-in" style={{ padding: 20, textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <h1 style={{ fontSize: '1.75rem', color: 'var(--green-dark)' }}>Passed along!</h1>
+            <h1 style={{ fontSize: '1.75rem', color: 'var(--green-dark)' }}>
+              {pub.phase === 'CHOOSE' ? 'Clue locked in!' : 'Passed along!'}
+            </h1>
             <p style={{ margin: 0, fontWeight: 700, color: 'var(--ink-soft)' }}>
               Done! {pub.readyCount} of {pub.activePlayerCount} ready
             </p>
-            <MiniScratchpad />
+            <WaitingFactCard />
           </main>
         )}
 

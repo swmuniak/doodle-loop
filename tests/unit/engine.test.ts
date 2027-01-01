@@ -5,6 +5,7 @@ import {
   loadPromptPack,
 } from '../../shared/prompts.js';
 import { BUNDLED_DOODLES } from '../../shared/bundledDoodles.js';
+import { RANDOM_FACTS } from '../../shared/facts.js';
 import {
   assignUniqueStarterChoices,
   computeAwardWinners,
@@ -53,10 +54,23 @@ describe('Prompt library and bundled doodles', () => {
     expect(mixed.length).toBeGreaterThanOrEqual(100);
     expect(mixed.every((p) => p.category !== 'classic')).toBe(true);
   });
+
+  it('provides >=200 unique concise family-friendly random facts', () => {
+    expect(RANDOM_FACTS.length).toBeGreaterThanOrEqual(200);
+    const uniqueTexts = new Set(RANDOM_FACTS.map((f) => f.text.toLowerCase().trim()));
+    expect(uniqueTexts.size).toBe(RANDOM_FACTS.length);
+    const uniqueIds = new Set(RANDOM_FACTS.map((f) => f.id));
+    expect(uniqueIds.size).toBe(RANDOM_FACTS.length);
+    for (const fact of RANDOM_FACTS) {
+      expect(fact.category.trim().length).toBeGreaterThan(0);
+      expect(fact.text.trim().length).toBeGreaterThan(0);
+      expect(fact.text.length).toBeLessThanOrEqual(220);
+    }
+  });
 });
 
 describe('G01: Full Loop routing across 3–8 players (500 seeded rounds)', () => {
-  it('produces N^2 unique entries, exact author mapping, alternating types, and zero self-origin repeats', () => {
+  it('draws own clue at step 1 then passes through every other player with alternating types', () => {
     const rng = createSeededRng(20270101);
     const counts = [3, 4, 5, 6, 7, 8];
 
@@ -66,9 +80,10 @@ describe('G01: Full Loop routing across 3–8 players (500 seeded rounds)', () =
       const roster = shuffle(seats, rng);
       const schedule = generateRoundSchedule(roster, 'full_loop');
 
-      expect(schedule.totalSteps).toBe(n);
+      expect(schedule.totalSteps).toBe(n + 1);
       const pairKeys = new Set<string>();
       const seatStepKeys = new Set<string>();
+      const chainAuthorsAfterPrompt = Array.from({ length: n }, () => new Set<string>());
       let entryTotal = 0;
 
       for (const s of schedule.steps) {
@@ -77,7 +92,8 @@ describe('G01: Full Loop routing across 3–8 players (500 seeded rounds)', () =
         const seatsThisStep = new Set<string>();
 
         for (const a of s.assignments) {
-          expect(a.seatIndex).toBe((a.chainIndex + s.step) % n);
+          const offset = s.step <= 1 ? 0 : s.step - 1;
+          expect(a.seatIndex).toBe((a.chainIndex + offset) % n);
           expect(roster[a.seatIndex]).toBe(a.seatId);
 
           // One role per seat per step
@@ -92,47 +108,59 @@ describe('G01: Full Loop routing across 3–8 players (500 seeded rounds)', () =
           pairKeys.add(csKey);
           seatStepKeys.add(ssKey);
 
-          // No self-origin repeat after step 0 in standard full loop
-          if (s.step > 0) {
+          // Player draws their own selected clue at step 1, then passes to others for steps 2..n
+          if (s.step <= 1) {
+            expect(a.seatId).toBe(roster[a.chainIndex]);
+          } else {
             expect(a.seatId).not.toBe(roster[a.chainIndex]);
+          }
+          if (s.step >= 1) {
+            chainAuthorsAfterPrompt[a.chainIndex].add(a.seatId);
           }
           entryTotal++;
         }
       }
-      expect(entryTotal).toBe(n * n);
+      expect(entryTotal).toBe(n * (n + 1));
+      for (const authors of chainAuthorsAfterPrompt) {
+        expect(authors.size).toBe(n);
+      }
     }
   });
 });
 
 describe('G02: Two-player Pass & Twist and Extended Loop', () => {
-  it('assigns 2x6 alternating entries ending in drawing for 2-player mode', () => {
+  it('keeps prompt and first draw on the same author, then alternates 6 draw/guess turns for 2-player mode', () => {
     const roster = ['alice', 'bob'];
     const resolved = resolveModeForPlayerCount('full_loop', 2);
     expect(resolved).toEqual({ ok: true, mode: 'two_player' });
 
     const schedule = generateRoundSchedule(roster, 'two_player');
-    expect(schedule.totalSteps).toBe(6);
+    expect(schedule.totalSteps).toBe(7);
     expect(schedule.steps[0].type).toBe('prompt');
     expect(schedule.steps[1].type).toBe('draw');
     expect(schedule.steps[2].type).toBe('guess');
-    expect(schedule.steps[5].type).toBe('draw');
-    // Alternate authors every step
-    for (let s = 1; s < 6; s++) {
+    expect(schedule.steps[6].type).toBe('guess');
+    // Step 0 clue picker draws their own clue at step 1
+    expect(schedule.steps[1].assignments[0].seatId).toBe(
+      schedule.steps[0].assignments[0].seatId
+    );
+    // Alternate authors on every pass from step 2 onward
+    for (let s = 2; s < 7; s++) {
       expect(schedule.steps[s].assignments[0].seatId).not.toBe(
         schedule.steps[s - 1].assignments[0].seatId
       );
     }
   });
 
-  it('assigns Nx2N entries correctly for 3-player and 4-player extended loops', () => {
+  it('assigns Nx(2N+1) entries correctly for 3-player and 4-player extended loops', () => {
     for (const n of [3, 4]) {
       const roster = Array.from({ length: n }, (_, i) => `p${i}`);
       const resolved = resolveModeForPlayerCount('extended_loop', n);
       expect(resolved).toEqual({ ok: true, mode: 'extended_loop' });
       const schedule = generateRoundSchedule(roster, 'extended_loop');
-      expect(schedule.totalSteps).toBe(n * 2);
+      expect(schedule.totalSteps).toBe(n * 2 + 1);
       const count = schedule.steps.reduce((acc, s) => acc + s.assignments.length, 0);
-      expect(count).toBe(n * n * 2);
+      expect(count).toBe(n * (n * 2 + 1));
     }
   });
 });
