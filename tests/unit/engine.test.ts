@@ -39,6 +39,20 @@ describe('Prompt library and bundled doodles', () => {
     expect(custom).toHaveLength(6);
     expect(custom.every((p) => p.category === 'custom')).toBe(true);
   });
+
+  it('provides >=120 unique simple Telestrations-style clues in the classic pack', () => {
+    const classic = loadPromptPack('classic', 'family');
+    expect(classic.length).toBeGreaterThanOrEqual(120);
+    expect(classic.every((p) => p.category === 'classic')).toBe(true);
+    const unique = new Set(classic.map((p) => p.text.toLowerCase()));
+    expect(unique.size).toBe(classic.length);
+    // Keep classic clues concise (simple nouns, actions, ideas)
+    expect(classic.every((p) => p.text.split(/\s+/).length <= 5)).toBe(true);
+
+    const mixed = loadPromptPack('mixed', 'family');
+    expect(mixed.length).toBeGreaterThanOrEqual(100);
+    expect(mixed.every((p) => p.category !== 'classic')).toBe(true);
+  });
 });
 
 describe('G01: Full Loop routing across 3–8 players (500 seeded rounds)', () => {

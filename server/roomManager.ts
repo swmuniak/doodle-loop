@@ -85,7 +85,7 @@ export interface RoomUpdateListener {
 const DEFAULT_SETTINGS: RoomSettings = {
   mode: 'full_loop',
   tempo: 'standard',
-  promptPack: 'mixed',
+  promptPack: 'classic',
   difficulty: 'family',
   allowCustomStarters: true,
   customPrompts: [],
@@ -102,14 +102,28 @@ const VALID_AVATARS = new Set<AvatarId>([
   'ruler',
 ]);
 
+const LOCK_TIMEOUT_MS = 15_000;
+const RECLAIM_TOKEN_TTL_MS = 2 * 60 * 1000;
+
+interface ReclaimPickup {
+  roomId: string;
+  seatId: string;
+  status: 'approved' | 'denied';
+  seatToken?: string;
+  expiresAt: number;
+}
+
 export class RoomManager {
   private readonly locks = new Map<string, Promise<unknown>>();
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly autoRevealTimers = new Map<string, NodeJS.Timeout>();
   private readonly roomCache = new Map<string, InternalRoom>();
   private readonly draftCache = new Map<string, Map<string, DraftRecord>>();
+  private readonly roomCodeExpiryCache = new Map<string, number>();
+  private readonly reclaimPickups = new Map<string, ReclaimPickup>();
   private readonly listeners = new Set<RoomUpdateListener>();
   private readonly sweeper: NodeJS.Timeout;
+  private readonly watchdog: NodeJS.Timeout;
 
   constructor(
     private readonly store: PersistenceStore,
@@ -117,8 +131,46 @@ export class RoomManager {
   ) {
     this.sweeper = setInterval(() => {
       void this.sweepExpiredRooms();
+      this.pruneReclaimPickups();
     }, 5 * 60 * 1000);
     this.sweeper.unref?.();
+
+    // Failsafe watchdog catches any missed setTimeout or transient tick error
+    this.watchdog = setInterval(() => {
+      this.runDeadlineWatchdog();
+    }, 2_000);
+    this.watchdog.unref?.();
+  }
+
+  private pruneReclaimPickups(): void {
+    const now = Date.now();
+    for (const [id, entry] of this.reclaimPickups.entries()) {
+      if (entry.expiresAt <= now) {
+        this.reclaimPickups.delete(id);
+      }
+    }
+  }
+
+  private runDeadlineWatchdog(): void {
+    const now = Date.now();
+    for (const room of this.roomCache.values()) {
+      if (room.paused || room.deadlineAt === null) continue;
+      if (
+        (room.phase === 'INTERSTITIAL' ||
+          room.phase === 'CHOOSE' ||
+          room.phase === 'DRAW' ||
+          room.phase === 'GUESS') &&
+        now >= room.deadlineAt + 250
+      ) {
+        void this.handleDeadlineTick(
+          room.roomId,
+          room.roundId,
+          room.step,
+          room.phase,
+          room.revision
+        );
+      }
+    }
   }
 
   addListener(listener: RoomUpdateListener): () => void {
@@ -128,6 +180,7 @@ export class RoomManager {
 
   shutdown(): void {
     clearInterval(this.sweeper);
+    clearInterval(this.watchdog);
     for (const t of this.timers.values()) clearTimeout(t);
     for (const t of this.autoRevealTimers.values()) clearTimeout(t);
     this.timers.clear();
@@ -142,10 +195,18 @@ export class RoomManager {
     });
     const next = prev.then(() => gate);
     this.locks.set(roomId, next);
+    let timer: NodeJS.Timeout | undefined;
     try {
       await prev;
-      return await fn();
+      return await new Promise<T>((resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new RoomError(503, 'ROOM_BUSY', 'Room request timed out. Please retry.'));
+        }, LOCK_TIMEOUT_MS);
+        timer.unref?.();
+        fn().then(resolve, reject);
+      });
     } finally {
+      if (timer) clearTimeout(timer);
       release();
       if (this.locks.get(roomId) === next) {
         this.locks.delete(roomId);
@@ -169,6 +230,7 @@ export class RoomManager {
       return null;
     }
     this.roomCache.set(roomId, loaded);
+    this.roomCodeExpiryCache.set(loaded.code, loaded.expiresAt);
     // Warm drafts from store on cold rehydration
     const drafts = await this.store.getDraftsForRoom(roomId);
     const dmap = new Map<string, DraftRecord>();
@@ -187,8 +249,17 @@ export class RoomManager {
     } else {
       room.expiresAt = now + ROOM_IDLE_TTL_MS;
     }
-    await this.store.saveRoom(room, expectedRevision);
-    await this.store.setRoomCode(room.code, room.roomId, room.expiresAt);
+    try {
+      await this.store.saveRoom(room, expectedRevision);
+    } catch (err) {
+      this.roomCache.delete(room.roomId);
+      throw err;
+    }
+    const prevExpiry = this.roomCodeExpiryCache.get(room.code) ?? 0;
+    if (prevExpiry === 0 || Math.abs(room.expiresAt - prevExpiry) > 10 * 60 * 1000) {
+      await this.store.setRoomCode(room.code, room.roomId, room.expiresAt);
+      this.roomCodeExpiryCache.set(room.code, room.expiresAt);
+    }
     this.roomCache.set(room.roomId, room);
     this.syncTimers(room);
     for (const l of this.listeners) l.onRoomUpdated(room);
@@ -270,8 +341,12 @@ export class RoomManager {
           await this.sealCurrentStepUnsafe(room, 'timeout');
         }
       });
-    } catch {
-      // Ignore transient timer race
+    } catch (err) {
+      console.error('Deadline tick failed for room', roomId, err instanceof Error ? err.message : err);
+      const retry = setTimeout(() => {
+        void this.handleDeadlineTick(roomId, expectedRound, expectedStep, expectedPhase, expectedRev);
+      }, 1500);
+      retry.unref?.();
     }
   }
 
@@ -299,6 +374,7 @@ export class RoomManager {
     this.autoRevealTimers.delete(room.roomId);
     this.roomCache.delete(room.roomId);
     this.draftCache.delete(room.roomId);
+    this.roomCodeExpiryCache.delete(room.code);
     await this.store.deleteRoomFull(room.roomId, room.code);
     for (const l of this.listeners) l.onRoomClosed(room.roomId);
   }
@@ -314,6 +390,7 @@ export class RoomManager {
         this.timers.delete(item.roomId);
         this.roomCache.delete(item.roomId);
         this.draftCache.delete(item.roomId);
+        this.roomCodeExpiryCache.delete(item.code);
         await this.store.deleteRoomFull(item.roomId, item.code);
         for (const l of this.listeners) l.onRoomClosed(item.roomId);
         count++;
@@ -322,7 +399,7 @@ export class RoomManager {
     return count;
   }
 
-  private async reconcileExpiredDeadlineIfNeeded(room: InternalRoom): Promise<void> {
+  private async reconcileExpiredDeadlineIfNeeded(room: InternalRoom): Promise<boolean> {
     if (
       !room.paused &&
       room.deadlineAt !== null &&
@@ -334,7 +411,9 @@ export class RoomManager {
       } else {
         await this.sealCurrentStepUnsafe(room, 'timeout');
       }
+      return true;
     }
+    return false;
   }
 
   async createRoom(baseUrl: string): Promise<{
@@ -397,6 +476,7 @@ export class RoomManager {
       revealAutoIntervalMs: 5000,
       awardsSkipped: false,
       awardVotes: { biggest_detour: {}, great_doodle: {}, best_guess: {} },
+      reclaimRequests: [],
     };
 
     await this.saveRoomUnsafe(room);
@@ -420,6 +500,7 @@ export class RoomManager {
     playerCount?: number;
     maxPlayers: number;
     full?: boolean;
+    rejoinableSeats?: Array<{ seatId: string; nickname: string; avatarId: AvatarId }>;
   }> {
     const code = normalizeRoomCode(rawCode);
     if (code.length !== 6) return { exists: false, maxPlayers: MAX_PLAYERS };
@@ -428,6 +509,13 @@ export class RoomManager {
     const room = await this.loadRoomUnsafe(roomId);
     if (!room || room.phase === 'CLOSED') return { exists: false, maxPlayers: MAX_PLAYERS };
     const activeCount = room.seats.filter((s) => !s.left && !s.kicked).length;
+    const rejoinableSeats = room.seats
+      .filter((s) => !s.kicked && (!s.connected || s.left))
+      .map((s) => ({
+        seatId: s.seatId,
+        nickname: s.nickname,
+        avatarId: s.avatarId,
+      }));
     return {
       exists: true,
       roomId: room.roomId,
@@ -436,6 +524,7 @@ export class RoomManager {
       playerCount: activeCount,
       maxPlayers: MAX_PLAYERS,
       full: activeCount >= MAX_PLAYERS,
+      rejoinableSeats,
     };
   }
 
@@ -554,13 +643,11 @@ export class RoomManager {
       await this.reconcileExpiredDeadlineIfNeeded(room);
       if (auth.role === 'player') {
         const seat = room.seats.find((s) => s.seatId === auth.seatId)!;
-        if (!seat.connected) {
-          seat.connected = true;
-          seat.lastSeenAt = Date.now();
-          room.revision++;
-          await this.saveRoomUnsafe(room);
-        } else {
-          seat.lastSeenAt = Date.now();
+        const wasOffline = !seat.connected;
+        seat.connected = true;
+        seat.lastSeenAt = Date.now();
+        if (wasOffline) {
+          for (const l of this.listeners) l.onRoomUpdated(room);
         }
         const draft = await this.getOwnDraftUnsafe(room, seat.seatId);
         return { snapshot: this.buildPlayerSnapshot(room, seat), draft };
@@ -570,17 +657,110 @@ export class RoomManager {
   }
 
   async setSeatConnected(roomId: string, seatId: string, connected: boolean): Promise<void> {
-    await this.withLock(roomId, async () => {
+    // Ephemeral presence stays strictly in memory (zero Firestore write / zero lock stall!)
+    const room = this.roomCache.get(roomId);
+    if (!room || room.phase === 'CLOSED') return;
+    const seat = room.seats.find((s) => s.seatId === seatId);
+    if (!seat || seat.left || seat.kicked) return;
+    if (seat.connected === connected) return;
+    seat.connected = connected;
+    seat.lastSeenAt = Date.now();
+    for (const l of this.listeners) l.onRoomUpdated(room);
+  }
+
+  async requestSeatReclaim(
+    rawCode: string,
+    seatId: string
+  ): Promise<{ roomId: string; requestId: string; nickname: string; avatarId: AvatarId }> {
+    const code = normalizeRoomCode(rawCode);
+    const roomId = await this.store.getRoomIdByCode(code);
+    if (!roomId) {
+      throw new RoomError(404, 'ROOM_NOT_FOUND', 'Room code not found.');
+    }
+    return this.withLock(roomId, async () => {
       const room = await this.loadRoomUnsafe(roomId);
-      if (!room || room.phase === 'CLOSED') return;
-      const seat = room.seats.find((s) => s.seatId === seatId);
-      if (!seat || seat.left || seat.kicked) return;
-      if (seat.connected === connected) return;
-      seat.connected = connected;
-      seat.lastSeenAt = Date.now();
-      room.revision++;
-      await this.saveRoomUnsafe(room);
+      if (!room || room.phase === 'CLOSED') {
+        throw new RoomError(404, 'ROOM_CLOSED', 'That room has ended.');
+      }
+      const seat = room.seats.find((s) => s.seatId === seatId && !s.kicked);
+      if (!seat) {
+        throw new RoomError(404, 'SEAT_NOT_FOUND', 'That player seat is not available to reclaim.');
+      }
+      if (!room.reclaimRequests) room.reclaimRequests = [];
+      // Reuse existing pending request for the same seat to prevent spam
+      const existing = room.reclaimRequests.find((r) => r.seatId === seat.seatId);
+      if (existing) {
+        return {
+          roomId: room.roomId,
+          requestId: existing.requestId,
+          nickname: seat.nickname,
+          avatarId: seat.avatarId,
+        };
+      }
+      const requestId = `req_${crypto.randomBytes(8).toString('base64url')}`;
+      room.reclaimRequests.push({
+        requestId,
+        seatId: seat.seatId,
+        nickname: seat.nickname,
+        avatarId: seat.avatarId,
+        requestedAt: Date.now(),
+      });
+      // Keep bounded list
+      if (room.reclaimRequests.length > 12) {
+        room.reclaimRequests = room.reclaimRequests.slice(-12);
+      }
+      for (const l of this.listeners) l.onRoomUpdated(room);
+      return {
+        roomId: room.roomId,
+        requestId,
+        nickname: seat.nickname,
+        avatarId: seat.avatarId,
+      };
     });
+  }
+
+  async pollReclaimStatus(
+    roomId: string,
+    requestId: string
+  ): Promise<{
+    status: 'pending' | 'approved' | 'denied';
+    seatId?: string;
+    seatToken?: string;
+    snapshot?: PlayerSnapshot;
+    draft?: DraftRecord | null;
+  }> {
+    this.pruneReclaimPickups();
+    const pickup = this.reclaimPickups.get(requestId);
+    if (pickup && pickup.roomId === roomId) {
+      if (pickup.status === 'denied') {
+        this.reclaimPickups.delete(requestId);
+        return { status: 'denied' };
+      }
+      if (pickup.status === 'approved' && pickup.seatToken) {
+        const token = pickup.seatToken;
+        // Consume one-time token immediately on pickup
+        this.reclaimPickups.delete(requestId);
+        const room = await this.loadRoomUnsafe(roomId);
+        const seat = room?.seats.find((s) => s.seatId === pickup.seatId);
+        if (!room || !seat) {
+          return { status: 'denied' };
+        }
+        const draft = await this.getOwnDraftUnsafe(room, seat.seatId);
+        return {
+          status: 'approved',
+          seatId: seat.seatId,
+          seatToken: token,
+          snapshot: this.buildPlayerSnapshot(room, seat),
+          draft,
+        };
+      }
+    }
+    const room = await this.loadRoomUnsafe(roomId);
+    if (!room || room.phase === 'CLOSED') {
+      return { status: 'denied' };
+    }
+    const stillPending = (room.reclaimRequests ?? []).some((r) => r.requestId === requestId);
+    return { status: stillPending ? 'pending' : 'denied' };
   }
 
   async getSnapshotForAuth(room: InternalRoom, auth: CallerAuth): Promise<TvSnapshot | PlayerSnapshot> {
@@ -779,7 +959,7 @@ export class RoomManager {
           }
           if (
             s.promptPack &&
-            ['mixed', 'animals', 'everyday', 'food', 'travel', 'winter', 'custom'].includes(s.promptPack)
+            ['classic', 'mixed', 'animals', 'everyday', 'food', 'travel', 'winter', 'custom'].includes(s.promptPack)
           ) {
             room.settings.promptPack = s.promptPack;
           }
@@ -1060,6 +1240,10 @@ export class RoomManager {
 
         case 'finishStep': {
           requireHost();
+          if (room.phase === 'INTERSTITIAL') {
+            await this.enterNextActiveStepUnsafe(room);
+            break;
+          }
           if (!['CHOOSE', 'DRAW', 'GUESS'].includes(room.phase)) {
             throw new RoomError(409, 'INVALID_PHASE', 'No active step to finish.');
           }
@@ -1078,6 +1262,9 @@ export class RoomManager {
           target.connected = false;
           target.ready = false;
           target.seatTokenHash = hashToken(generateOpaqueToken());
+          if (room.reclaimRequests) {
+            room.reclaimRequests = room.reclaimRequests.filter((r) => r.seatId !== target.seatId);
+          }
           this.electCaptainIfNeeded(room, target.seatId);
           for (const l of this.listeners) l.onSeatKicked(room.roomId, target.seatId);
           room.revision++;
@@ -1092,19 +1279,73 @@ export class RoomManager {
           if (!target || target.kicked) {
             throw new RoomError(404, 'SEAT_NOT_FOUND', 'Cannot restore that seat.');
           }
-          if (!target.left) {
-            throw new RoomError(409, 'NOT_LEFT', 'Player has not left.');
-          }
-          const activeCount = room.seats.filter((s) => !s.left && !s.kicked).length;
-          if (activeCount >= MAX_PLAYERS) {
-            throw new RoomError(409, 'ROOM_FULL', 'Room is currently full.');
+          if (target.left) {
+            const activeCount = room.seats.filter((s) => !s.left && !s.kicked).length;
+            if (activeCount >= MAX_PLAYERS) {
+              throw new RoomError(409, 'ROOM_FULL', 'Room is currently full.');
+            }
           }
           const recoveryToken = generateOpaqueToken();
           target.left = false;
           target.seatTokenHash = hashToken(recoveryToken);
-          extra = { seatId: target.seatId, seatToken: recoveryToken };
+          if (room.reclaimRequests) {
+            room.reclaimRequests = room.reclaimRequests.filter((r) => r.seatId !== target.seatId);
+          }
+          for (const l of this.listeners) l.onSeatKicked(room.roomId, target.seatId);
+          extra = { seatId: target.seatId, seatToken: recoveryToken, nickname: target.nickname };
           room.revision++;
           await this.saveRoomUnsafe(room, prevRev);
+          break;
+        }
+
+        case 'approveReclaim': {
+          requireHost();
+          const requestId = String(action.requestId ?? '');
+          const reqItem = (room.reclaimRequests ?? []).find((r) => r.requestId === requestId);
+          if (!reqItem) {
+            throw new RoomError(404, 'REQUEST_NOT_FOUND', 'Rejoin request is no longer pending.');
+          }
+          const target = room.seats.find((s) => s.seatId === reqItem.seatId && !s.kicked);
+          if (!target) {
+            room.reclaimRequests = (room.reclaimRequests ?? []).filter((r) => r.requestId !== requestId);
+            throw new RoomError(404, 'SEAT_NOT_FOUND', 'Player seat no longer available.');
+          }
+          if (target.left) {
+            const activeCount = room.seats.filter((s) => !s.left && !s.kicked).length;
+            if (activeCount >= MAX_PLAYERS) {
+              throw new RoomError(409, 'ROOM_FULL', 'Room is currently full.');
+            }
+          }
+          const freshToken = generateOpaqueToken();
+          target.left = false;
+          target.connected = true;
+          target.lastSeenAt = Date.now();
+          target.seatTokenHash = hashToken(freshToken);
+          for (const l of this.listeners) l.onSeatKicked(room.roomId, target.seatId);
+          room.reclaimRequests = (room.reclaimRequests ?? []).filter((r) => r.seatId !== target.seatId);
+          this.reclaimPickups.set(requestId, {
+            roomId: room.roomId,
+            seatId: target.seatId,
+            status: 'approved',
+            seatToken: freshToken,
+            expiresAt: Date.now() + RECLAIM_TOKEN_TTL_MS,
+          });
+          room.revision++;
+          await this.saveRoomUnsafe(room, prevRev);
+          break;
+        }
+
+        case 'denyReclaim': {
+          requireHost();
+          const requestId = String(action.requestId ?? '');
+          room.reclaimRequests = (room.reclaimRequests ?? []).filter((r) => r.requestId !== requestId);
+          this.reclaimPickups.set(requestId, {
+            roomId: room.roomId,
+            seatId: '',
+            status: 'denied',
+            expiresAt: Date.now() + 60_000,
+          });
+          for (const l of this.listeners) l.onRoomUpdated(room);
           break;
         }
 
@@ -1328,9 +1569,10 @@ export class RoomManager {
 
         case 'playAgain': {
           requireHost();
-          if (!['GALLERY', 'AWARDS', 'REVEAL', 'CHOOSE', 'DRAW', 'GUESS'].includes(room.phase)) {
+          if (!['GALLERY', 'AWARDS', 'REVEAL', 'CHOOSE', 'DRAW', 'GUESS', 'INTERSTITIAL'].includes(room.phase)) {
             throw new RoomError(409, 'INVALID_PHASE', 'Already in lobby.');
           }
+          room.reclaimRequests = [];
           room.usedPromptIdsPrevRound = [
             ...room.usedPromptIdsCurrentRound,
             ...room.usedPromptIdsPrevRound,
@@ -2108,6 +2350,7 @@ export class RoomManager {
       reveal,
       awards,
       galleryChains,
+      reclaimRequests: room.reclaimRequests ?? [],
       expiresAt: room.expiresAt,
     };
   }

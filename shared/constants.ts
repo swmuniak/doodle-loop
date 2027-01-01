@@ -116,7 +116,8 @@ export const AWARD_META = [
 ];
 
 export const PACK_OPTIONS = [
-  { id: 'mixed' as const, label: 'Mixed Deck' },
+  { id: 'classic' as const, label: 'Classic Simple (Telestrations-style)' },
+  { id: 'mixed' as const, label: 'Silly Scenes (Mixed)' },
   { id: 'animals' as const, label: 'Animals' },
   { id: 'everyday' as const, label: 'Everyday Weirdness' },
   { id: 'food' as const, label: 'Food' },

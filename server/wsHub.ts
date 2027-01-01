@@ -113,6 +113,7 @@ export class WsHub {
     }
 
     if (msg.type === 'ping') {
+      client.lastPong = Date.now();
       if (client.ws.readyState === WebSocket.OPEN) {
         client.ws.send(JSON.stringify({ type: 'pong', serverNow: Date.now() }));
       }

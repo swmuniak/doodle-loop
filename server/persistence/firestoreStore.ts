@@ -1,5 +1,5 @@
 import { initializeApp, getApps, applicationDefault } from 'firebase-admin/app';
-import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+import { initializeFirestore, type Firestore } from 'firebase-admin/firestore';
 import { FIRESTORE_CHUNK_BYTES } from '../../shared/constants.js';
 import type { DraftRecord, InternalRoom } from '../../shared/types.js';
 import { RevisionConflictError, type PersistenceStore, type StoredAsset, type StoredAssetMeta } from './store.js';
@@ -7,6 +7,28 @@ import { RevisionConflictError, type PersistenceStore, type StoredAsset, type St
 export interface FirebaseConfigFile {
   projectId: string;
   firestoreDatabaseId: string;
+}
+
+const FIRESTORE_OP_TIMEOUT_MS = 8_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return new Promise<T>((resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Firestore operation timed out after ${ms}ms (${label})`));
+    }, ms);
+    timer.unref?.();
+    promise.then(
+      (val) => {
+        if (timer) clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        if (timer) clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 export class FirestoreStore implements PersistenceStore {
@@ -21,7 +43,8 @@ export class FirestoreStore implements PersistenceStore {
             credential: applicationDefault(),
             projectId: config.projectId,
           });
-    this.db = getFirestore(app, config.firestoreDatabaseId);
+    // Use HTTP/1.1 REST transport to avoid Cloud Run gRPC HTTP/2 channel stalls
+    this.db = initializeFirestore(app, { preferRest: true }, config.firestoreDatabaseId);
   }
 
   private roomDoc(roomId: string) {
@@ -52,23 +75,27 @@ export class FirestoreStore implements PersistenceStore {
       stateJson: JSON.stringify(room),
     };
     if (expectedRevision === undefined) {
-      await ref.set(payload);
+      await withTimeout(ref.set(payload), FIRESTORE_OP_TIMEOUT_MS, 'saveRoom');
       return;
     }
-    await this.db.runTransaction(async (tx) => {
-      const snap = await tx.get(ref);
-      if (snap.exists) {
-        const currentRev = Number(snap.data()?.revision ?? 0);
-        if (currentRev !== expectedRevision) {
-          throw new RevisionConflictError(room.roomId, expectedRevision, currentRev);
+    await withTimeout(
+      this.db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (snap.exists) {
+          const currentRev = Number(snap.data()?.revision ?? 0);
+          if (currentRev !== expectedRevision) {
+            throw new RevisionConflictError(room.roomId, expectedRevision, currentRev);
+          }
         }
-      }
-      tx.set(ref, payload);
-    });
+        tx.set(ref, payload);
+      }),
+      FIRESTORE_OP_TIMEOUT_MS,
+      'saveRoomTx'
+    );
   }
 
   async getRoom(roomId: string): Promise<InternalRoom | null> {
-    const snap = await this.roomDoc(roomId).get();
+    const snap = await withTimeout(this.roomDoc(roomId).get(), FIRESTORE_OP_TIMEOUT_MS, 'getRoom');
     if (!snap.exists) return null;
     const raw = snap.data()?.stateJson;
     if (typeof raw !== 'string') return null;
@@ -76,7 +103,7 @@ export class FirestoreStore implements PersistenceStore {
   }
 
   async getRoomIdByCode(code: string): Promise<string | null> {
-    const snap = await this.codeDoc(code).get();
+    const snap = await withTimeout(this.codeDoc(code).get(), FIRESTORE_OP_TIMEOUT_MS, 'getRoomIdByCode');
     if (!snap.exists) return null;
     const data = snap.data();
     if (!data || typeof data.roomId !== 'string') return null;
@@ -88,31 +115,39 @@ export class FirestoreStore implements PersistenceStore {
   }
 
   async setRoomCode(code: string, roomId: string, expiresAt: number): Promise<void> {
-    await this.codeDoc(code).set({
-      code: code.toUpperCase(),
-      roomId,
-      expiresAt,
-    });
+    await withTimeout(
+      this.codeDoc(code).set({
+        code: code.toUpperCase(),
+        roomId,
+        expiresAt,
+      }),
+      FIRESTORE_OP_TIMEOUT_MS,
+      'setRoomCode'
+    );
   }
 
   async deleteRoomCode(code: string): Promise<void> {
-    await this.codeDoc(code).delete().catch(() => {});
+    await withTimeout(this.codeDoc(code).delete(), FIRESTORE_OP_TIMEOUT_MS, 'deleteRoomCode').catch(() => {});
   }
 
   async saveDraft(roomId: string, seatId: string, draft: DraftRecord): Promise<void> {
-    await this.draftsCol(roomId).doc(seatId).set({
-      roomId,
-      seatId,
-      roundId: draft.roundId,
-      step: draft.step,
-      draftRevision: draft.draftRevision,
-      updatedAt: draft.updatedAt,
-      draftJson: JSON.stringify(draft),
-    });
+    await withTimeout(
+      this.draftsCol(roomId).doc(seatId).set({
+        roomId,
+        seatId,
+        roundId: draft.roundId,
+        step: draft.step,
+        draftRevision: draft.draftRevision,
+        updatedAt: draft.updatedAt,
+        draftJson: JSON.stringify(draft),
+      }),
+      FIRESTORE_OP_TIMEOUT_MS,
+      'saveDraft'
+    );
   }
 
   async getDraft(roomId: string, seatId: string): Promise<DraftRecord | null> {
-    const snap = await this.draftsCol(roomId).doc(seatId).get();
+    const snap = await withTimeout(this.draftsCol(roomId).doc(seatId).get(), FIRESTORE_OP_TIMEOUT_MS, 'getDraft');
     if (!snap.exists) return null;
     const raw = snap.data()?.draftJson;
     if (typeof raw !== 'string') return null;
@@ -120,7 +155,7 @@ export class FirestoreStore implements PersistenceStore {
   }
 
   async getDraftsForRoom(roomId: string): Promise<DraftRecord[]> {
-    const snap = await this.draftsCol(roomId).get();
+    const snap = await withTimeout(this.draftsCol(roomId).get(), FIRESTORE_OP_TIMEOUT_MS, 'getDraftsForRoom');
     const out: DraftRecord[] = [];
     for (const doc of snap.docs) {
       const raw = doc.data()?.draftJson;
@@ -132,21 +167,25 @@ export class FirestoreStore implements PersistenceStore {
   }
 
   async deleteDraftsForRoom(roomId: string): Promise<void> {
-    const snap = await this.draftsCol(roomId).get();
+    const snap = await withTimeout(this.draftsCol(roomId).get(), FIRESTORE_OP_TIMEOUT_MS, 'listDraftsForDelete');
     if (snap.empty) return;
     const batch = this.db.batch();
     for (const doc of snap.docs) batch.delete(doc.ref);
-    await batch.commit();
+    await withTimeout(batch.commit(), FIRESTORE_OP_TIMEOUT_MS, 'deleteDraftsBatch');
   }
 
   async saveAsset(roomId: string, assetId: string, meta: StoredAssetMeta, bytes: Buffer): Promise<void> {
     const docRef = this.assetsCol(roomId).doc(assetId);
     if (bytes.length <= FIRESTORE_CHUNK_BYTES) {
-      await docRef.set({
-        ...meta,
-        chunkCount: 0,
-        bytes,
-      });
+      await withTimeout(
+        docRef.set({
+          ...meta,
+          chunkCount: 0,
+          bytes,
+        }),
+        FIRESTORE_OP_TIMEOUT_MS,
+        'saveAsset'
+      );
       return;
     }
 
@@ -163,12 +202,12 @@ export class FirestoreStore implements PersistenceStore {
         bytes: slice,
       });
     }
-    await batch.commit();
+    await withTimeout(batch.commit(), FIRESTORE_OP_TIMEOUT_MS, 'saveAssetChunked');
   }
 
   async getAsset(roomId: string, assetId: string): Promise<StoredAsset | null> {
     const docRef = this.assetsCol(roomId).doc(assetId);
-    const snap = await docRef.get();
+    const snap = await withTimeout(docRef.get(), FIRESTORE_OP_TIMEOUT_MS, 'getAsset');
     if (!snap.exists) return null;
     const data = snap.data();
     if (!data) return null;
@@ -187,7 +226,11 @@ export class FirestoreStore implements PersistenceStore {
     if (chunkCount === 0 && data.bytes) {
       return { meta, bytes: Buffer.from(data.bytes) };
     }
-    const chunksSnap = await docRef.collection('chunks').orderBy('index', 'asc').get();
+    const chunksSnap = await withTimeout(
+      docRef.collection('chunks').orderBy('index', 'asc').get(),
+      FIRESTORE_OP_TIMEOUT_MS,
+      'getAssetChunks'
+    );
     const parts: Buffer[] = [];
     for (const c of chunksSnap.docs) {
       const b = c.data()?.bytes;
@@ -198,17 +241,17 @@ export class FirestoreStore implements PersistenceStore {
   }
 
   async deleteAssetsForRoom(roomId: string): Promise<void> {
-    const snap = await this.assetsCol(roomId).get();
+    const snap = await withTimeout(this.assetsCol(roomId).get(), FIRESTORE_OP_TIMEOUT_MS, 'listAssetsForDelete');
     if (snap.empty) return;
     for (const doc of snap.docs) {
       const chunkCount = Number(doc.data()?.chunkCount ?? 0);
       if (chunkCount > 0) {
-        const chunksSnap = await doc.ref.collection('chunks').get();
+        const chunksSnap = await withTimeout(doc.ref.collection('chunks').get(), FIRESTORE_OP_TIMEOUT_MS, 'listChunksForDelete');
         const cb = this.db.batch();
         for (const c of chunksSnap.docs) cb.delete(c.ref);
-        await cb.commit();
+        await withTimeout(cb.commit(), FIRESTORE_OP_TIMEOUT_MS, 'deleteChunksBatch');
       }
-      await doc.ref.delete();
+      await withTimeout(doc.ref.delete(), FIRESTORE_OP_TIMEOUT_MS, 'deleteAssetDoc');
     }
   }
 
@@ -216,17 +259,21 @@ export class FirestoreStore implements PersistenceStore {
     await this.deleteDraftsForRoom(roomId);
     await this.deleteAssetsForRoom(roomId);
     await Promise.all([
-      this.roomDoc(roomId).delete().catch(() => {}),
+      withTimeout(this.roomDoc(roomId).delete(), FIRESTORE_OP_TIMEOUT_MS, 'deleteRoomDoc').catch(() => {}),
       this.deleteRoomCode(code),
     ]);
   }
 
   async listExpiredRoomIds(nowMs: number): Promise<Array<{ roomId: string; code: string }>> {
-    const snap = await this.db
-      .collection('rooms')
-      .where('expiresAt', '<=', nowMs)
-      .limit(50)
-      .get();
+    const snap = await withTimeout(
+      this.db
+        .collection('rooms')
+        .where('expiresAt', '<=', nowMs)
+        .limit(50)
+        .get(),
+      FIRESTORE_OP_TIMEOUT_MS,
+      'listExpiredRoomIds'
+    );
     return snap.docs.map((doc) => ({
       roomId: String(doc.data()?.roomId ?? doc.id),
       code: String(doc.data()?.code ?? ''),

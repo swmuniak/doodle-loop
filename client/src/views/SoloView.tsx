@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { BUNDLED_DOODLES } from '@shared/bundledDoodles';
-import { ALL_PROMPTS } from '@shared/prompts';
+import { loadPromptPack } from '@shared/prompts';
 import { BundledDoodleSvg } from '../components/art/BundledDoodleSvg';
 import { DoodleLogoLight } from '../components/art/DoodleLogo';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { DrawingStudio, type StudioExport } from '../components/studio/DrawingStudio';
 import { triggerBlobDownload } from '../utils/collageExport';
 import { attachGameSurfaceGuards } from '../utils/touchGuard';
+
+const SOLO_CLASSIC_PROMPTS = loadPromptPack('classic', 'family');
 
 interface SoloSavedItem {
   id: string;
@@ -32,7 +34,9 @@ export const SoloView: React.FC<{
 }> = ({ onNavigate, onToast }) => {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [mode, setMode] = useState<'hub' | 'draw' | 'timed' | 'guess' | 'gallery'>('hub');
-  const [prompt, setPrompt] = useState(() => ALL_PROMPTS[Math.floor(Math.random() * ALL_PROMPTS.length)].text);
+  const [prompt, setPrompt] = useState(
+    () => SOLO_CLASSIC_PROMPTS[Math.floor(Math.random() * SOLO_CLASSIC_PROMPTS.length)].text
+  );
   const [doodleIdx, setDoodleIdx] = useState(0);
   const [guess, setGuess] = useState('');
   const [guessResult, setGuessResult] = useState<string | null>(null);
@@ -69,7 +73,9 @@ export const SoloView: React.FC<{
   };
 
   const nextRandomPrompt = () => {
-    setPrompt(ALL_PROMPTS[Math.floor(Math.random() * ALL_PROMPTS.length)].text);
+    setPrompt(
+      SOLO_CLASSIC_PROMPTS[Math.floor(Math.random() * SOLO_CLASSIC_PROMPTS.length)].text
+    );
     setTimeLeft(60);
   };
 

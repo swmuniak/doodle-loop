@@ -1,5 +1,11 @@
 import React, { useState } from 'react';
-import { createRoom, saveSessionCred } from '../api';
+import {
+  clearLastPlayerSession,
+  createRoom,
+  loadLastPlayerSession,
+  saveSessionCred,
+  type LastPlayerSession,
+} from '../api';
 import { AvatarIcon } from '../components/art/AvatarIcon';
 import { DoodleLogo } from '../components/art/DoodleLogo';
 import { unlockTvAudio } from '../utils/sound';
@@ -9,6 +15,9 @@ export const LandingView: React.FC<{
   onToast: (msg: string, isError?: boolean) => void;
 }> = ({ onNavigate, onToast }) => {
   const [creating, setCreating] = useState(false);
+  const [lastSession, setLastSession] = useState<LastPlayerSession | null>(() =>
+    loadLastPlayerSession()
+  );
 
   const handleCreate = async () => {
     if (creating) return;
@@ -66,6 +75,39 @@ export const LandingView: React.FC<{
             <AvatarIcon key={id} avatarId={id} size={44} />
           ))}
         </div>
+
+        {lastSession && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+              marginBottom: 14,
+              flexWrap: 'wrap',
+            }}
+          >
+            <button
+              id="btn-resume-session"
+              type="button"
+              className="btn btn--green btn--lg"
+              onClick={() => onNavigate(`/play/${lastSession.code}`)}
+            >
+              Resume as {lastSession.nickname} (Room {lastSession.code})
+            </button>
+            <button
+              type="button"
+              className="btn btn--sm"
+              aria-label="Dismiss saved session"
+              onClick={() => {
+                clearLastPlayerSession(lastSession.code);
+                setLastSession(null);
+              }}
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         <div className="landing-actions">
           <button

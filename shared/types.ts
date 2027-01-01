@@ -1,6 +1,6 @@
 export type GameMode = 'full_loop' | 'extended_loop' | 'two_player';
 export type TempoId = 'quick' | 'standard' | 'relaxed' | 'untimed';
-export type PromptPackId = 'mixed' | 'animals' | 'everyday' | 'food' | 'travel' | 'winter' | 'custom';
+export type PromptPackId = 'classic' | 'mixed' | 'animals' | 'everyday' | 'food' | 'travel' | 'winter' | 'custom';
 export type Difficulty = 'family' | 'absurd';
 export type StepType = 'prompt' | 'draw' | 'guess';
 export type EntryStatus = 'submitted' | 'skipped';
@@ -166,6 +166,14 @@ export interface AwardsStateView {
   results?: Record<AwardCategory, AwardWinner[]>;
 }
 
+export interface ReclaimRequestView {
+  requestId: string;
+  seatId: string;
+  nickname: string;
+  avatarId: AvatarId;
+  requestedAt: number;
+}
+
 export interface PublicRoomState {
   roomId: string;
   code: string;
@@ -190,6 +198,7 @@ export interface PublicRoomState {
   reveal: RevealStateView | null;
   awards: AwardsStateView | null;
   galleryChains: DisclosedChainView[] | null;
+  reclaimRequests: ReclaimRequestView[];
   lastErrorBanner?: string;
   expiresAt: number;
 }
@@ -417,4 +426,5 @@ export interface InternalRoom {
   // Awards state
   awardsSkipped: boolean;
   awardVotes: Record<AwardCategory, Record<string, string>>; // seatId -> candidateId
+  reclaimRequests?: ReclaimRequestView[];
 }

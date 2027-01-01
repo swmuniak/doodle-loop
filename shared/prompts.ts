@@ -7,7 +7,7 @@ interface RawPromptEntry {
   difficulty: Difficulty;
 }
 
-const RAW_PROMPTS: Record<Exclude<Category, 'custom'>, RawPromptEntry[]> = {
+const RAW_PROMPTS: Record<Exclude<Category, 'custom' | 'classic'>, RawPromptEntry[]> = {
   animals: [
     // Includes PRD starter examples
     { text: 'A raccoon taking a passport photo', difficulty: 'family' },
@@ -205,23 +205,64 @@ const RAW_PROMPTS: Record<Exclude<Category, 'custom'>, RawPromptEntry[]> = {
   ],
 };
 
-export const RECOVERY_PROMPTS: string[] = [
-  'A happy turtle wearing a tiny crown',
-  'A smiling sun above a sailboat',
-  'A friendly cat sitting in a cardboard box',
-  'A big slice of watermelon on a picnic blanket',
-  'A cheerful robot watering a flower',
-  'A tiny house with curly chimney smoke',
-  'A bright red bicycle next to a tree',
-  'A silly frog sitting on a lily pad',
-  'A cozy snowman holding a broom',
-  'A shiny rocket flying past a ringed planet',
+export const CLASSIC_SIMPLE_CLUES: string[] = [
+  // Simple nouns & objects
+  'Hot air balloon', 'Treehouse', 'Campfire', 'Spaghetti', 'Pirate ship',
+  'Volcano', 'Roller coaster', 'Tooth fairy', 'Raincoat', 'Submarine',
+  'Peanut butter', 'Scarecrow', 'Doghouse', 'Birthday cake', 'Skateboard',
+  'Popcorn', 'Hammock', 'Fireworks', 'Lighthouse', 'Sandcastle',
+  'Milkshake', 'Alarm clock', 'Snow angel', 'Backpack', 'Trampoline',
+  'Kite', 'Waffle', 'Dinosaur', 'Astronaut', 'Bunk bed',
+  'Car wash', 'Lemonade stand', 'Treasure map', 'Bubble bath', 'Hula hoop',
+  'Pancakes', 'Parachute', 'Vending machine', 'Picnic', 'Zip line',
+  'Lawn chair', 'Wheelbarrow', 'Gumball machine', 'Traffic jam', 'Cactus',
+  'Igloo', 'Ferris wheel', 'Paper airplane', 'Marshmallow', 'Watering can',
+  'Telescope', 'Roller skates', 'Jack-o-lantern', 'Treadmill', 'Lawn sprinkler',
+  'Pizza delivery', 'Windmill', 'Bowling alley', 'Slip and slide', 'Piggy bank',
+  'Bumper cars', 'Cotton candy', 'Birdhouse', 'Snow globe', 'Mousetrap',
+  'Taco truck', 'Jump rope', 'Subway', 'Seesaw', 'Campground',
+  'Sunglasses', 'Toothbrush', 'Watermelon', 'Toaster', 'Canoe',
+  'Unicycle', 'Beekeeper', 'Lifeguard', 'Fishing rod', 'Tire swing',
+  'Hot dog', 'Milk and cookies', 'Fire truck', 'School bus', 'Shadow puppet',
+  'Tree swing', 'Origami', 'Hopscotch', 'Bowling pin', 'Rainy day',
+  'Sunrise', 'Butterfly net', 'Snow fort', 'Mailman', 'Dog walker',
+  'Lawn flamingo', 'Cupcake', 'Pretzel', 'Anchor', 'Compass',
+  'Binoculars', 'Suitcase', 'Banana split', 'Rubber duck', 'Traffic light',
+  'Birdcage', 'Mailbox', 'Flashlight', 'Stop sign', 'Paintbrush',
+  // Simple actions & ideas
+  'Brushing teeth', 'Mowing the lawn', 'Sleepwalking', 'Jumping on a bed',
+  'Bowling', 'Snowball fight', 'Surfing', 'Fishing', 'Tug of war',
+  'Juggling', 'Sledding', 'Rock climbing', 'Pillow fight', 'Hide and seek',
+  'Scuba diving', 'Haircut', 'Magic trick', 'Stargazing', 'Making toast',
+  'Walking the dog', 'Ice skating', 'Building a snowman', 'Baking cookies',
+  'Blowing bubbles', 'Catching a cold', 'Taking a selfie', 'High five',
+  'Opening a present', 'Flying a kite', 'Painting a fence',
 ];
+
+export const RECOVERY_PROMPTS: string[] = [
+  'Smiling sun',
+  'Sailboat',
+  'Happy cat in a box',
+  'Watermelon slice',
+  'Friendly robot',
+  'Cozy house',
+  'Red bicycle',
+  'Frog on a lily pad',
+  'Snowman',
+  'Rocket ship',
+];
+
+const CLASSIC_CHOICES: PromptChoice[] = CLASSIC_SIMPLE_CLUES.map((text, idx) => ({
+  id: `classic-${String(idx + 1).padStart(3, '0')}`,
+  text,
+  category: 'classic',
+  difficulty: 'family',
+}));
 
 function buildAllPrompts(): PromptChoice[] {
   const out: PromptChoice[] = [];
   for (const [category, entries] of Object.entries(RAW_PROMPTS) as Array<
-    [Exclude<Category, 'custom'>, RawPromptEntry[]]
+    [Exclude<Category, 'custom' | 'classic'>, RawPromptEntry[]]
   >) {
     entries.forEach((entry, idx) => {
       out.push({
@@ -235,9 +276,11 @@ function buildAllPrompts(): PromptChoice[] {
   return out;
 }
 
-export const ALL_PROMPTS: PromptChoice[] = buildAllPrompts();
+export const ALL_SCENE_PROMPTS: PromptChoice[] = buildAllPrompts();
+export const ALL_PROMPTS: PromptChoice[] = [...CLASSIC_CHOICES, ...ALL_SCENE_PROMPTS];
 
 export const PROMPT_COUNTS_BY_CATEGORY: Record<Exclude<Category, 'custom'>, number> = {
+  classic: CLASSIC_CHOICES.length,
   animals: RAW_PROMPTS.animals.length,
   everyday: RAW_PROMPTS.everyday.length,
   food: RAW_PROMPTS.food.length,
@@ -262,10 +305,17 @@ export function loadPromptPack(
     }));
 
   if (packId === 'custom') {
-    return customEntries.length >= 6 ? customEntries : [...customEntries, ...ALL_PROMPTS];
+    return customEntries.length >= 6 ? customEntries : [...customEntries, ...CLASSIC_CHOICES];
   }
 
-  let base = packId === 'mixed' ? ALL_PROMPTS : ALL_PROMPTS.filter((p) => p.category === packId);
+  if (packId === 'classic') {
+    return customEntries.length > 0 ? [...customEntries, ...CLASSIC_CHOICES] : CLASSIC_CHOICES;
+  }
+
+  let base =
+    packId === 'mixed'
+      ? ALL_SCENE_PROMPTS
+      : ALL_SCENE_PROMPTS.filter((p) => p.category === packId);
   if (difficulty === 'family') {
     const fam = base.filter((p) => p.difficulty === 'family');
     // Keep deck big enough even for 8 players + rerolls (need >= 24+ choices)

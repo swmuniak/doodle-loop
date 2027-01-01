@@ -45,8 +45,18 @@ export function useRoomSocket<T extends TvSnapshot | PlayerSnapshot>(
     let ws: WebSocket | null = null;
     let timer: number | null = null;
 
+    let pingTimer: number | null = null;
+
+    const clearPing = () => {
+      if (pingTimer !== null) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+    };
+
     const connect = () => {
       if (!alive) return;
+      clearPing();
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = `${proto}//${window.location.host}/ws?roomId=${encodeURIComponent(roomId)}`;
       ws = new WebSocket(url);
@@ -58,6 +68,12 @@ export function useRoomSocket<T extends TvSnapshot | PlayerSnapshot>(
         setReconnecting(false);
         setError(null);
         retryRef.current = 0;
+        clearPing();
+        pingTimer = window.setInterval(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 25_000);
       };
 
       ws.onmessage = (ev) => {
@@ -77,6 +93,7 @@ export function useRoomSocket<T extends TvSnapshot | PlayerSnapshot>(
 
       ws.onclose = (ev) => {
         if (!alive) return;
+        clearPing();
         setConnected(false);
         if (ev.code === 4003) {
           setKicked(true);
@@ -133,6 +150,7 @@ export function useRoomSocket<T extends TvSnapshot | PlayerSnapshot>(
 
     return () => {
       alive = false;
+      clearPing();
       document.removeEventListener('visibilitychange', handleVisibility);
       if (timer !== null) clearTimeout(timer);
       ws?.close();

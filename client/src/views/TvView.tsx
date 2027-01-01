@@ -29,6 +29,8 @@ export const TvView: React.FC<{
   const [confirmSkipChain, setConfirmSkipChain] = useState(false);
   const [confirmKick, setConfirmKick] = useState<{ seatId: string; nickname: string } | null>(null);
   const [confirmFinishStep, setConfirmFinishStep] = useState(false);
+  const [rejoinLinkModal, setRejoinLinkModal] = useState<{ nickname: string; url: string } | null>(null);
+  const [interstitialStuck, setInterstitialStuck] = useState(false);
   const [fullscreenUrl, setFullscreenUrl] = useState<string | null>(null);
   const [selectedGalleryIdx, setSelectedGalleryIdx] = useState(0);
   const [exporting, setExporting] = useState(false);
@@ -54,8 +56,9 @@ export const TvView: React.FC<{
             setBootError('This display link is missing or expired.');
             return;
           }
-          await rejoinRoom(lookup.roomId, tok);
+          const res = await rejoinRoom(lookup.roomId, tok);
           if (!alive) return;
+          conn.setSnapshot(res.snapshot as TvSnapshot);
           setRoomId(lookup.roomId);
           setToken(tok);
           return;
@@ -66,8 +69,9 @@ export const TvView: React.FC<{
           setBootError('Host session not found on this browser. Start a new room from the home page.');
           return;
         }
-        await rejoinRoom(cred.roomId, cred.hostControlToken);
+        const res = await rejoinRoom(cred.roomId, cred.hostControlToken);
         if (!alive) return;
+        conn.setSnapshot(res.snapshot as TvSnapshot);
         setRoomId(cred.roomId);
         setToken(cred.hostControlToken);
         setDisplayOnlyToken(cred.displayOnlyToken ?? null);
@@ -93,6 +97,16 @@ export const TvView: React.FC<{
     conn.serverOffsetMs
   );
 
+  // Reveal fallback host controls if INTERSTITIAL lingers longer than 2.5s
+  useEffect(() => {
+    if (pub?.phase !== 'INTERSTITIAL') {
+      setInterstitialStuck(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setInterstitialStuck(true), 2500);
+    return () => clearTimeout(timer);
+  }, [pub?.phase, pub?.step]);
+
   // Subtle sound cues on phase changes
   useEffect(() => {
     if (!pub) return;
@@ -111,16 +125,29 @@ export const TvView: React.FC<{
     }
   }, [pub?.phase, pub?.reveal?.viewChainIndex, pub?.reveal?.viewStepIndex]);
 
-  const act = async (action: Record<string, unknown>, onOk?: () => void) => {
+  const act = async (action: Record<string, unknown>, onOk?: (extra?: Record<string, unknown>) => void) => {
     if (!roomId || !token) return;
     unlockTvAudio();
     try {
       const res = await sendRoomAction<TvSnapshot>(roomId, token, action);
       conn.setSnapshot(res.snapshot);
-      onOk?.();
+      onOk?.(res.extra);
     } catch (e) {
       onToast(e instanceof Error ? e.message : 'Action failed.', true);
     }
+  };
+
+  const handleCreateRejoinLink = async (seatId: string, nickname: string) => {
+    if (!pub) return;
+    await act({ type: 'restoreSeat', seatId }, (extra) => {
+      const freshToken = typeof extra?.seatToken === 'string' ? extra.seatToken : '';
+      if (!freshToken) {
+        onToast('Could not generate rejoin link.', true);
+        return;
+      }
+      const url = `${window.location.origin}/play/${pub.code}#rejoin=${freshToken}`;
+      setRejoinLinkModal({ nickname, url });
+    });
   };
 
   const handleEndRoom = async () => {
@@ -237,6 +264,57 @@ export const TvView: React.FC<{
         </div>
       </header>
 
+      {/* --- PENDING SEAT RECLAIM REQUEST BANNER (All phases) --- */}
+      {canControl && (pub.reclaimRequests?.length ?? 0) > 0 && (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 10,
+            background: '#FFF5CC',
+            border: '3px solid var(--ink)',
+            borderRadius: 'var(--r-md)',
+            padding: '10px 16px',
+            boxShadow: '0 4px 0 rgba(23,40,58,0.2)',
+          }}
+        >
+          {pub.reclaimRequests.map((req) => (
+            <div
+              key={req.requestId}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+                justifyContent: 'center',
+              }}
+            >
+              <AvatarIcon avatarId={req.avatarId} size={34} />
+              <span style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: '1.05rem', color: 'var(--ink)' }}>
+                {req.nickname} wants to rejoin their seat
+              </span>
+              <button
+                type="button"
+                className="btn btn--green btn--sm"
+                onClick={() => void act({ type: 'approveReclaim', requestId: req.requestId })}
+              >
+                Approve
+              </button>
+              <button
+                type="button"
+                className="btn btn--danger btn--sm"
+                onClick={() => void act({ type: 'denyReclaim', requestId: req.requestId })}
+              >
+                Deny
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* --- LOBBY --- */}
       {pub.phase === 'LOBBY' && (
         <>
@@ -256,14 +334,25 @@ export const TvView: React.FC<{
                       </div>
                     </div>
                     {canControl && (
-                      <button
-                        type="button"
-                        className="btn btn--sm btn--danger"
-                        aria-label={`Remove ${seat.nickname}`}
-                        onClick={() => setConfirmKick({ seatId: seat.seatId, nickname: seat.nickname })}
-                      >
-                        Kick
-                      </button>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                        {!seat.connected && (
+                          <button
+                            type="button"
+                            className="btn btn--sm btn--blue"
+                            onClick={() => void handleCreateRejoinLink(seat.seatId, seat.nickname)}
+                          >
+                            Rejoin Link
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn--sm btn--danger"
+                          aria-label={`Remove ${seat.nickname}`}
+                          onClick={() => setConfirmKick({ seatId: seat.seatId, nickname: seat.nickname })}
+                        >
+                          Kick
+                        </button>
+                      </div>
                     )}
                   </div>
                 ) : (
@@ -359,14 +448,25 @@ export const TvView: React.FC<{
                       </div>
                     </div>
                     {canControl && (
-                      <button
-                        type="button"
-                        className="btn btn--sm btn--danger"
-                        aria-label={`Remove ${seat.nickname}`}
-                        onClick={() => setConfirmKick({ seatId: seat.seatId, nickname: seat.nickname })}
-                      >
-                        Kick
-                      </button>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                        {!seat.connected && (
+                          <button
+                            type="button"
+                            className="btn btn--sm btn--blue"
+                            onClick={() => void handleCreateRejoinLink(seat.seatId, seat.nickname)}
+                          >
+                            Rejoin Link
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn--sm btn--danger"
+                          aria-label={`Remove ${seat.nickname}`}
+                          onClick={() => setConfirmKick({ seatId: seat.seatId, nickname: seat.nickname })}
+                        >
+                          Kick
+                        </button>
+                      </div>
                     )}
                   </div>
                 ) : (
@@ -403,7 +503,7 @@ export const TvView: React.FC<{
 
       {/* --- INTERSTITIAL --- */}
       {pub.phase === 'INTERSTITIAL' && (
-        <main className="tv-reveal-stage">
+        <main className="tv-reveal-stage" style={{ gap: 20 }}>
           <div className="paper-sheet anim-paper-in" style={{ padding: '44px 56px', textAlign: 'center', maxWidth: 680 }}>
             <div style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(2.2rem, 5vw, 3.6rem)', color: 'var(--red)', fontWeight: 700 }}>
               Pass it on!
@@ -412,6 +512,24 @@ export const TvView: React.FC<{
               Next up: {pub.interstitialNextPhase === 'DRAW' ? 'Draw the phrase you get!' : 'Guess what the drawing shows!'}
             </p>
           </div>
+          {canControl && interstitialStuck && (
+            <div className="tv-host-bar anim-paper-in">
+              <button
+                type="button"
+                className="btn btn--green"
+                onClick={() => void act({ type: 'finishStep' })}
+              >
+                Continue Now
+              </button>
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={() => void act({ type: 'playAgain' })}
+              >
+                Back to Lobby
+              </button>
+            </div>
+          )}
         </main>
       )}
 
@@ -444,9 +562,9 @@ export const TvView: React.FC<{
                     <div style={{ fontFamily: 'var(--font-display)', fontSize: '1.25rem', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {seat.nickname}
                     </div>
-                    <div style={{ fontWeight: 800, color: seat.submittedCurrentStep ? 'var(--green-dark)' : 'var(--ink-muted)' }}>
+                    <div style={{ fontWeight: 800, color: seat.submittedCurrentStep ? 'var(--green-dark)' : !seat.connected ? 'var(--red-dark)' : 'var(--ink-muted)' }}>
                       {!seat.connected
-                        ? 'Reconnecting...'
+                        ? 'Disconnected'
                         : seat.submittedCurrentStep
                           ? 'Locked in!'
                           : pub.phase === 'CHOOSE'
@@ -455,10 +573,60 @@ export const TvView: React.FC<{
                               ? 'Sketching...'
                               : 'Guessing...'}
                     </div>
+                    {canControl && !seat.connected && (
+                      <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="btn btn--sm btn--blue"
+                          style={{ padding: '4px 8px', fontSize: '0.78rem' }}
+                          onClick={() => void handleCreateRejoinLink(seat.seatId, seat.nickname)}
+                        >
+                          Rejoin Link
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--sm btn--danger"
+                          style={{ padding: '4px 8px', fontSize: '0.78rem' }}
+                          onClick={() => setConfirmKick({ seatId: seat.seatId, nickname: seat.nickname })}
+                        >
+                          Kick
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}
           </div>
+
+          {canControl && pub.seats.some((s) => s.left && !s.kicked) && (
+            <div
+              className="paper-sheet paper-sheet--subtle"
+              style={{
+                padding: '10px 14px',
+                display: 'flex',
+                gap: 10,
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <span style={{ fontWeight: 800, fontSize: '0.88rem', color: 'var(--ink-soft)' }}>
+                Stepped out:
+              </span>
+              {pub.seats
+                .filter((s) => s.left && !s.kicked)
+                .map((seat) => (
+                  <button
+                    key={seat.seatId}
+                    type="button"
+                    className="btn btn--sm btn--blue"
+                    onClick={() => void handleCreateRejoinLink(seat.seatId, seat.nickname)}
+                  >
+                    Rejoin Link: {seat.nickname}
+                  </button>
+                ))}
+            </div>
+          )}
 
           {canControl && (
             <div className="tv-host-bar">
@@ -887,6 +1055,52 @@ export const TvView: React.FC<{
         }}
         onCancel={() => setConfirmKick(null)}
       />
+
+      {rejoinLinkModal && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Rejoin link">
+          <div className="paper-sheet modal-card" style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+            <h2>Rejoin Link for {rejoinLinkModal.nickname}</h2>
+            <p style={{ margin: 0, color: 'var(--ink-soft)', fontSize: '0.92rem' }}>
+              Have {rejoinLinkModal.nickname} scan this QR code or open the link below to jump straight back into their seat.
+            </p>
+            <div className="tv-qr-frame" style={{ maxWidth: 220 }}>
+              <img
+                src={`/api/qr?text=${encodeURIComponent(rejoinLinkModal.url)}`}
+                alt={`Rejoin QR code for ${rejoinLinkModal.nickname}`}
+              />
+            </div>
+            <div
+              className="selectable-copy"
+              style={{
+                width: '100%',
+                fontSize: '0.78rem',
+                background: 'var(--paper-deep)',
+                padding: '8px 10px',
+                borderRadius: 8,
+                wordBreak: 'break-all',
+              }}
+            >
+              {rejoinLinkModal.url}
+            </div>
+            <div className="modal-actions" style={{ justifyContent: 'center', width: '100%' }}>
+              <button
+                type="button"
+                className="btn btn--blue"
+                onClick={() => void copyText(rejoinLinkModal.url, 'Rejoin link')}
+              >
+                Copy Link
+              </button>
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={() => setRejoinLinkModal(null)}
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -173,6 +173,33 @@ export function createAppServer(options: {
     }
   });
 
+  app.post('/api/rooms/:code/reclaim-request', smallJson, async (req, res, next) => {
+    try {
+      const ip = getClientIp(req);
+      if (!joinLimiter.allow(ip)) {
+        throw new RoomError(429, 'RATE_LIMITED', 'Too many requests. Please slow down.');
+      }
+      const seatId = String((req.body as { seatId?: unknown })?.seatId ?? '');
+      if (!seatId || seatId.length > 48) {
+        throw new RoomError(400, 'INVALID_INPUT', 'Missing player seat.');
+      }
+      const result = await roomManager.requestSeatReclaim(req.params.code, seatId);
+      res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/rooms/:roomId/reclaim-status/:requestId', async (req, res, next) => {
+    try {
+      const result = await roomManager.pollReclaimStatus(req.params.roomId, req.params.requestId);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.post('/api/rooms/:roomId/rejoin', smallJson, async (req, res, next) => {
     try {
       const token = extractBearerToken(req);

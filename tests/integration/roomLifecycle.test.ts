@@ -273,4 +273,139 @@ describe('G05, G06, G07, G08, D05: Room lifecycle, secrecy, recovery & durabilit
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('supports host-approved seat reclaim, one-time token pickup, INTERSTITIAL finishStep, and lock/presence resilience', async () => {
+    const store = new MemoryStore();
+    const srv = await startTestServer(store);
+    const { base } = srv;
+
+    const room = (await api<{ roomId: string; code: string; hostControlToken: string }>(base, '/api/rooms', { method: 'POST' })).data;
+    const p1 = (await api<{ seatId: string; seatToken: string }>(base, `/api/rooms/${room.code}/join`, {
+      method: 'POST',
+      body: JSON.stringify({ nickname: 'Lauren', avatarId: 'crayon' }),
+    })).data;
+    const p2 = (await api<{ seatId: string; seatToken: string }>(base, `/api/rooms/${room.code}/join`, {
+      method: 'POST',
+      body: JSON.stringify({ nickname: 'Weston', avatarId: 'nib' }),
+    })).data;
+
+    // Start game (default promptPack is now 'classic')
+    const started = await api<{ snapshot: TvSnapshot }>(base, `/api/rooms/${room.roomId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'start' }),
+    }, room.hostControlToken);
+    expect(started.status).toBe(200);
+    expect(started.data.snapshot.public.settings.promptPack).toBe('classic');
+    const roundId = started.data.snapshot.public.roundId;
+
+    // Verify setSeatConnected updates in-memory presence WITHOUT bumping revision or writing to store
+    let saveCalls = 0;
+    const origSave = store.saveRoom.bind(store);
+    store.saveRoom = async (r, rev) => {
+      saveCalls++;
+      return origSave(r, rev);
+    };
+    const beforeRev = started.data.snapshot.public.revision;
+    await srv.app.roomManager.setSeatConnected(room.roomId, p1.seatId, false);
+    expect(saveCalls).toBe(0);
+    const lookupOffline = await api<{ rejoinableSeats?: Array<{ seatId: string; nickname: string }> }>(
+      base,
+      `/api/rooms/by-code/${room.code}`
+    );
+    expect(lookupOffline.data.rejoinableSeats?.map((s) => s.seatId)).toContain(p1.seatId);
+    const hostCheck = await api<{ snapshot: TvSnapshot }>(base, `/api/rooms/${room.roomId}/rejoin`, { method: 'POST' }, room.hostControlToken);
+    expect(hostCheck.data.snapshot.public.revision).toBe(beforeRev);
+
+    // Deny flow: Lauren requests reclaim, host denies -> poll returns denied
+    const reqDenied = await api<{ roomId: string; requestId: string }>(base, `/api/rooms/${room.code}/reclaim-request`, {
+      method: 'POST',
+      body: JSON.stringify({ seatId: p1.seatId }),
+    });
+    expect(reqDenied.status).toBe(201);
+    const denyRes = await api<{ snapshot: TvSnapshot }>(base, `/api/rooms/${room.roomId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'denyReclaim', requestId: reqDenied.data.requestId }),
+    }, room.hostControlToken);
+    expect(denyRes.status).toBe(200);
+    expect(denyRes.data.snapshot.public.reclaimRequests).toHaveLength(0);
+    const pollDenied = await api<{ status: string }>(base, `/api/rooms/${room.roomId}/reclaim-status/${reqDenied.data.requestId}`);
+    expect(pollDenied.data.status).toBe('denied');
+
+    // Approve flow: Lauren requests reclaim, host approves -> one-time pickup token issued, old token revoked
+    const reqOk = await api<{ roomId: string; requestId: string }>(base, `/api/rooms/${room.code}/reclaim-request`, {
+      method: 'POST',
+      body: JSON.stringify({ seatId: p1.seatId }),
+    });
+    expect(reqOk.status).toBe(201);
+    const hostSaw = await api<{ snapshot: TvSnapshot }>(base, `/api/rooms/${room.roomId}/rejoin`, { method: 'POST' }, room.hostControlToken);
+    expect(hostSaw.data.snapshot.public.reclaimRequests).toHaveLength(1);
+    expect(hostSaw.data.snapshot.public.reclaimRequests[0].nickname).toBe('Lauren');
+
+    const approveRes = await api<{ snapshot: TvSnapshot }>(base, `/api/rooms/${room.roomId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'approveReclaim', requestId: reqOk.data.requestId }),
+    }, room.hostControlToken);
+    expect(approveRes.status).toBe(200);
+    expect(approveRes.data.snapshot.public.reclaimRequests).toHaveLength(0);
+
+    const pickup1 = await api<{ status: string; seatToken?: string; snapshot?: PlayerSnapshot }>(
+      base,
+      `/api/rooms/${room.roomId}/reclaim-status/${reqOk.data.requestId}`
+    );
+    expect(pickup1.data.status).toBe('approved');
+    expect(pickup1.data.seatToken).toBeTruthy();
+    expect(pickup1.data.snapshot?.assignment).toBeTruthy();
+    const freshToken = pickup1.data.seatToken!;
+
+    // Second poll cannot re-read the one-time token
+    const pickup2 = await api<{ status: string }>(
+      base,
+      `/api/rooms/${room.roomId}/reclaim-status/${reqOk.data.requestId}`
+    );
+    expect(pickup2.data.status).toBe('denied');
+
+    // Old token revoked
+    const oldCheck = await api(base, `/api/rooms/${room.roomId}/rejoin`, { method: 'POST' }, p1.seatToken);
+    expect(oldCheck.status).toBe(401);
+
+    // Submit both prompts -> enters INTERSTITIAL -> finishStep advances immediately to DRAW
+    await api(base, `/api/rooms/${room.roomId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'submitPrompt', roundId, step: 0, customText: 'Cat' }),
+    }, freshToken);
+    const afterP2 = await api<{ snapshot: PlayerSnapshot }>(base, `/api/rooms/${room.roomId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'submitPrompt', roundId, step: 0, customText: 'Dog' }),
+    }, p2.seatToken);
+    expect(afterP2.data.snapshot.public.phase).toBe('INTERSTITIAL');
+
+    const skipInter = await api<{ snapshot: TvSnapshot }>(base, `/api/rooms/${room.roomId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'finishStep' }),
+    }, room.hostControlToken);
+    expect(skipInter.status).toBe(200);
+    expect(skipInter.data.snapshot.public.phase).toBe('DRAW');
+
+    // Lock recovery: inject one transient saveRoom error, verify subsequent call succeeds (no deadlock)
+    let failOnce = true;
+    store.saveRoom = async (r, rev) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('simulated transient store failure');
+      }
+      return origSave(r, rev);
+    };
+    const failedPause = await api(base, `/api/rooms/${room.roomId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'pause' }),
+    }, room.hostControlToken);
+    expect(failedPause.status).toBe(500);
+
+    const nextPause = await api<{ snapshot: TvSnapshot }>(base, `/api/rooms/${room.roomId}/actions`, {
+      method: 'POST',
+      body: JSON.stringify({ type: 'pause' }),
+    }, room.hostControlToken);
+    expect(nextPause.status).toBe(200);
+    expect(nextPause.data.snapshot.public.paused).toBe(true);
+  });
 });
