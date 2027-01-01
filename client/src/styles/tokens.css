@@ -1,0 +1,60 @@
+:root {
+  /* Core sketchbook palette (PRD tokens) */
+  --ink: #17283A;
+  --ink-soft: #334A63;
+  --ink-muted: #556B82;
+  --paper: #FFF8E8;
+  --paper-warm: #F6EBD1;
+  --paper-deep: #E8D9B5;
+  --artboard: #FFFFFF;
+
+  /* Accent crayons */
+  --red: #D64C40;
+  --red-dark: #B5352A;
+  --red-soft: #FDEAE7;
+  --yellow: #F4C75B;
+  --yellow-dark: #C4931E;
+  --yellow-soft: #FEF5DC;
+  --green: #2E7D46;
+  --green-dark: #215B33;
+  --green-soft: #E5F4EA;
+  --blue: #3668B8;
+  --blue-dark: #274D8C;
+  --blue-soft: #E7EFFC;
+
+  /* Spacing tokens */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+
+  /* Radii & borders */
+  --r-sm: 10px;
+  --r-md: 16px;
+  --r-lg: 24px;
+  --r-pill: 999px;
+  --stroke-sm: 2px solid var(--ink);
+  --stroke-md: 3px solid var(--ink);
+
+  /* Tactile paper shadows */
+  --shadow-paper: 0 4px 0 rgba(23, 40, 58, 0.14), 0 12px 24px rgba(23, 40, 58, 0.08);
+  --shadow-btn: 0 4px 0 var(--ink);
+  --shadow-btn-sm: 0 2px 0 var(--ink);
+  --shadow-card: 0 6px 0 var(--ink);
+
+  /* Typography */
+  --font-display: 'Fredoka', 'Trebuchet MS', 'Rounded Mplus 1c', system-ui, sans-serif;
+  --font-body: 'Nunito', 'Segoe UI', system-ui, -apple-system, sans-serif;
+
+  /* Motion */
+  --t-fast: 140ms ease;
+  --t-med: 240ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Safe areas */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+}

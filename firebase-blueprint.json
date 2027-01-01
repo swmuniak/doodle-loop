@@ -1,0 +1,94 @@
+{
+  "entities": {
+    "Room": {
+      "title": "Game Room",
+      "description": "Server-authoritative room state including hashed credentials, roster, chains, reveal disclosure boundaries, and awards. Exclusively accessed via Firebase Admin SDK.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "description": "Opaque room identifier", "maxLength": 48, "pattern": "^r_[a-zA-Z0-9_-]+$" },
+        "code": { "type": "string", "description": "Six-character uppercase room join code", "maxLength": 6, "pattern": "^[A-Z2-9]{6}$" },
+        "phase": { "type": "string", "description": "Current room phase state machine value", "maxLength": 20 },
+        "revision": { "type": "integer", "description": "Monotonically increasing CAS revision counter" },
+        "expiresAt": { "type": "integer", "description": "Epoch ms TTL expiry (2h idle, 24h gallery)" },
+        "updatedAt": { "type": "integer", "description": "Last authoritative write epoch ms" },
+        "stateJson": { "type": "string", "description": "Serialized authoritative room document managed only by backend" }
+      },
+      "required": ["roomId", "code", "phase", "revision", "expiresAt", "updatedAt", "stateJson"]
+    },
+    "RoomCode": {
+      "title": "Room Code Lookup",
+      "description": "Maps public 6-character join code to roomId with expiration timestamp. Exclusively accessed via Firebase Admin SDK.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "description": "Uppercase 6-character join code", "maxLength": 6, "pattern": "^[A-Z2-9]{6}$" },
+        "roomId": { "type": "string", "description": "Opaque target room ID", "maxLength": 48 },
+        "expiresAt": { "type": "integer", "description": "Epoch ms expiration matching parent room" }
+      },
+      "required": ["code", "roomId", "expiresAt"]
+    },
+    "Draft": {
+      "title": "Seat Draft",
+      "description": "Private bounded autosave draft for a seat's current round and step. Never exposed to other seats or TV.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "description": "Parent room ID", "maxLength": 48 },
+        "seatId": { "type": "string", "description": "Owner seat ID", "maxLength": 48 },
+        "roundId": { "type": "string", "description": "Active round ID", "maxLength": 48 },
+        "step": { "type": "integer", "description": "Active step index" },
+        "draftRevision": { "type": "integer", "description": "Monotonic draft revision" },
+        "updatedAt": { "type": "integer", "description": "Epoch ms of last draft write" },
+        "draftJson": { "type": "string", "description": "Serialized bounded stroke ops or guess text" }
+      },
+      "required": ["roomId", "seatId", "roundId", "step", "draftRevision", "updatedAt", "draftJson"]
+    },
+    "Asset": {
+      "title": "Drawing Asset",
+      "description": "Validated 1024x768 PNG/WebP drawing artifact metadata and optional inline bytes (<=700 KB).",
+      "type": "object",
+      "properties": {
+        "assetId": { "type": "string", "description": "Opaque asset identifier", "maxLength": 96 },
+        "roomId": { "type": "string", "description": "Parent room ID", "maxLength": 48 },
+        "roundId": { "type": "string", "description": "Round identifier", "maxLength": 48 },
+        "step": { "type": "integer", "description": "Step index" },
+        "seatId": { "type": "string", "description": "Author seat ID", "maxLength": 48 },
+        "mime": { "type": "string", "description": "Validated image MIME type (image/png or image/webp)", "maxLength": 20 },
+        "sizeBytes": { "type": "integer", "description": "Byte length <= 1048576" },
+        "createdAt": { "type": "integer", "description": "Creation epoch ms" },
+        "isDraft": { "type": "boolean", "description": "True if private in-progress draft" },
+        "chunkCount": { "type": "integer", "description": "Number of chunks in chunks subcollection (0 when inline)" }
+      },
+      "required": ["assetId", "roomId", "roundId", "step", "seatId", "mime", "sizeBytes", "createdAt", "isDraft", "chunkCount"]
+    },
+    "AssetChunk": {
+      "title": "Drawing Asset Chunk",
+      "description": "Sequential binary slice (<=700 KB) for validated drawings between 700 KB and 1 MB.",
+      "type": "object",
+      "properties": {
+        "index": { "type": "integer", "description": "Zero-based chunk order index" }
+      },
+      "required": ["index"]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomId}": {
+      "schema": "Room",
+      "description": "Authoritative private game rooms managed solely by backend Admin SDK"
+    },
+    "/roomCodes/{code}": {
+      "schema": "RoomCode",
+      "description": "Join code index managed solely by backend Admin SDK"
+    },
+    "/rooms/{roomId}/drafts/{seatId}": {
+      "schema": "Draft",
+      "description": "Private seat drafts managed solely by backend Admin SDK"
+    },
+    "/rooms/{roomId}/assets/{assetId}": {
+      "schema": "Asset",
+      "description": "Validated drawing binary assets and metadata managed solely by backend Admin SDK"
+    },
+    "/rooms/{roomId}/assets/{assetId}/chunks/{chunkIndex}": {
+      "schema": "AssetChunk",
+      "description": "Binary slices for drawings larger than 700 KB managed solely by backend Admin SDK"
+    }
+  }
+}

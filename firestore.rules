@@ -1,0 +1,49 @@
+rules_version = '2';
+
+// Assumed Data Model:
+//   Doodle Loop is a zero-account, backend-adjudicated multiplayer party game.
+//   There is NO client-side Firebase SDK and NO Firebase Authentication in the browser.
+//   All reads, writes, transactions, rate limits, asset authorizations, and TTL cleanups
+//   execute exclusively on the trusted Node.js backend via the Firebase Admin SDK
+//   (server/persistence/firestoreStore.ts), which bypasses security rules.
+//
+//   Collections (all server-only):
+//     - /rooms/{roomId}: { roomId, code, phase, revision, expiresAt, updatedAt, stateJson }
+//     - /roomCodes/{code}: { code, roomId, expiresAt }
+//     - /rooms/{roomId}/drafts/{seatId}: { roomId, seatId, roundId, step, draftRevision, updatedAt, draftJson }
+//     - /rooms/{roomId}/assets/{assetId}: { assetId, roomId, roundId, step, seatId, mime, sizeBytes, createdAt, isDraft, chunkCount, bytes? }
+//     - /rooms/{roomId}/assets/{assetId}/chunks/{chunkIndex}: { index, bytes }
+//
+// Access Matrix:
+//   - Direct Firestore client access (unauthenticated or authenticated): DENIED on ALL paths
+//     (get, list, create, update, delete -> if false).
+//   - Backend Admin SDK service identity: Full server-side read/write with room-scoped,
+//     token-verified authorization enforced in server/roomManager.ts and server/app.ts.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /rooms/{roomId} {
+      allow read, write: if false;
+
+      match /drafts/{seatId} {
+        allow read, write: if false;
+      }
+
+      match /assets/{assetId} {
+        allow read, write: if false;
+
+        match /chunks/{chunkIndex} {
+          allow read, write: if false;
+        }
+      }
+    }
+
+    match /roomCodes/{code} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

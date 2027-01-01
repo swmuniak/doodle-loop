@@ -1,0 +1,126 @@
+import React, { useState } from 'react';
+import { createRoom, saveSessionCred } from '../api';
+import { AvatarIcon } from '../components/art/AvatarIcon';
+import { DoodleLogo } from '../components/art/DoodleLogo';
+import { unlockTvAudio } from '../utils/sound';
+
+export const LandingView: React.FC<{
+  onNavigate: (path: string) => void;
+  onToast: (msg: string, isError?: boolean) => void;
+}> = ({ onNavigate, onToast }) => {
+  const [creating, setCreating] = useState(false);
+
+  const handleCreate = async () => {
+    if (creating) return;
+    unlockTvAudio();
+    setCreating(true);
+    try {
+      const res = await createRoom();
+      saveSessionCred(`tv:${res.code}`, {
+        roomId: res.roomId,
+        code: res.code,
+        hostControlToken: res.hostControlToken,
+        displayOnlyToken: res.displayOnlyToken,
+      });
+      onNavigate(`/tv/${res.code}`);
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : 'Could not create room.', true);
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <main className="landing-shell">
+      <section className="paper-sheet landing-card anim-paper-in">
+        <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 14 }}>
+          <DoodleLogo size="lg" />
+        </div>
+
+        <h1 className="sr-only">Doodle Loop — Drawing Telephone Party Game</h1>
+
+        <p
+          style={{
+            fontSize: 'clamp(1.05rem, 2.4vw, 1.3rem)',
+            color: 'var(--ink-soft)',
+            fontWeight: 700,
+            maxWidth: 580,
+            margin: '0 auto 18px',
+          }}
+        >
+          Sketch a secret phrase, pass it along, guess what you see, and watch every story hilariously drift on the big screen.
+        </p>
+
+        {/* Original stationery character showcase */}
+        <div
+          aria-hidden="true"
+          style={{
+            display: 'flex',
+            justifyContent: 'center',
+            gap: 8,
+            flexWrap: 'wrap',
+            marginBottom: 18,
+          }}
+        >
+          {(['nib', 'crayon', 'brushy', 'marker', 'chalky', 'inky', 'rubby', 'ruler'] as const).map((id) => (
+            <AvatarIcon key={id} avatarId={id} size={44} />
+          ))}
+        </div>
+
+        <div className="landing-actions">
+          <button
+            id="btn-create-room"
+            type="button"
+            className="btn btn--primary btn--lg"
+            disabled={creating}
+            onClick={() => void handleCreate()}
+          >
+            {creating ? 'Opening Room...' : 'Create Room (TV)'}
+          </button>
+          <button
+            id="btn-join-room"
+            type="button"
+            className="btn btn--blue btn--lg"
+            onClick={() => onNavigate('/join')}
+          >
+            Join Room (Phone)
+          </button>
+          <button
+            id="btn-play-solo"
+            type="button"
+            className="btn btn--yellow btn--lg"
+            onClick={() => onNavigate('/solo')}
+          >
+            Play Solo
+          </button>
+        </div>
+
+        <div
+          style={{
+            marginTop: 28,
+            paddingTop: 18,
+            borderTop: '2px dashed var(--paper-deep)',
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+            gap: 12,
+            textAlign: 'left',
+          }}
+        >
+          {[
+            ['1. Secret Phrase', 'Pick a funny starting phrase on your phone.'],
+            ['2. Draw & Pass', 'Sketch fast with full brushes, fills, and shapes.'],
+            ['3. Guess Next', 'Only see the picture before you — no peeking!'],
+            ['4. Big Reveal', 'Watch every story unfold step by step on TV.'],
+          ].map(([title, desc]) => (
+            <div key={title}>
+              <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, color: 'var(--red-dark)' }}>
+                {title}
+              </div>
+              <div style={{ fontSize: '0.9rem', color: 'var(--ink-soft)' }}>{desc}</div>
+            </div>
+          ))}
+        </div>
+      </section>
+    </main>
+  );
+};
