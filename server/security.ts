@@ -66,7 +66,11 @@ export function getClientIp(req: Request): string {
   return req.socket.remoteAddress ?? 'unknown';
 }
 
-export function validateOrigin(originHeader: string | undefined, hostHeader: string | undefined): boolean {
+export function validateOrigin(
+  originHeader: string | undefined,
+  hostHeader: string | undefined,
+  forwardedHostHeader?: string | undefined
+): boolean {
   if (!originHeader) return true; // non-browser clients / same-origin navigation
   let parsed: URL;
   try {
@@ -82,9 +86,15 @@ export function validateOrigin(originHeader: string | undefined, hostHeader: str
   if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]') {
     return true;
   }
-  if (!hostHeader) return false;
-  const expectedHost = hostHeader.split(':')[0].toLowerCase();
-  return hostname === expectedHost;
+  const candidates = new Set<string>();
+  if (hostHeader) {
+    candidates.add(hostHeader.split(',')[0].trim().split(':')[0].toLowerCase());
+  }
+  if (forwardedHostHeader) {
+    candidates.add(forwardedHostHeader.split(',')[0].trim().split(':')[0].toLowerCase());
+  }
+  if (candidates.size === 0) return false;
+  return candidates.has(hostname);
 }
 
 export class SlidingWindowRateLimiter {

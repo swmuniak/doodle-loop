@@ -27,7 +27,8 @@ export class WsHub {
       verifyClient: (info, cb) => {
         const origin = info.req.headers.origin;
         const host = info.req.headers.host;
-        if (!validateOrigin(origin, host)) {
+        const fwdHost = info.req.headers['x-forwarded-host'] as string | undefined;
+        if (!validateOrigin(origin, host, fwdHost)) {
           cb(false, 403, 'Invalid origin');
           return;
         }

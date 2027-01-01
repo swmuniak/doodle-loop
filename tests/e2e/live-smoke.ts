@@ -1,10 +1,13 @@
+import WebSocket from 'ws';
 import { renderRecoveryPngBuffer } from '../../server/imageValidation.js';
 
-const BASE = process.env.LIVE_URL ?? 'https://doodle-loop.cloud.run';
+const BASE = (process.env.LIVE_URL ?? 'https://doodle-loop.cloud.run').replace(/\/$/, '');
+const WS_BASE = BASE.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
 
 async function req<T>(urlPath: string, init: RequestInit = {}, token?: string): Promise<{ status: number; data: T }> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    Origin: BASE,
     ...(init.headers as Record<string, string>),
   };
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -25,8 +28,38 @@ async function main() {
   const room = await req<{ roomId: string; code: string; hostControlToken: string; displayOnlyToken: string }>('/api/rooms', {
     method: 'POST',
   });
-  if (room.status !== 201) throw new Error(`Create room failed: ${room.status}`);
+  if (room.status !== 201) throw new Error(`Create room failed: ${room.status} ${JSON.stringify(room.data)}`);
   console.log('Created room:', room.data.code);
+
+  // Verify live WSS WebSocket upgrade + Origin validation + first-message auth + snapshot push!
+  const wsSnap = await new Promise<{ snapshot?: { role: string; public: { code: string } } }>((resolve, reject) => {
+    const ws = new WebSocket(`${WS_BASE}/ws?roomId=${encodeURIComponent(room.data.roomId)}`, {
+      headers: { Origin: BASE },
+    });
+    const timer = setTimeout(() => {
+      ws.close();
+      reject(new Error('WSS snapshot timeout'));
+    }, 10_000);
+    ws.on('open', () => {
+      ws.send(JSON.stringify({ type: 'auth', token: room.data.hostControlToken }));
+    });
+    ws.on('message', (d) => {
+      const msg = JSON.parse(d.toString('utf8')) as { type: string; snapshot?: { role: string; public: { code: string } } };
+      if (msg.type === 'snapshot') {
+        clearTimeout(timer);
+        ws.close();
+        resolve(msg);
+      }
+    });
+    ws.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+  if (wsSnap.snapshot?.role !== 'tv_host' || wsSnap.snapshot?.public?.code !== room.data.code) {
+    throw new Error(`Unexpected WSS snapshot: ${JSON.stringify(wsSnap)}`);
+  }
+  console.log('WSS auth & snapshot OK');
 
   const players: Array<{ seatId: string; seatToken: string }> = [];
   for (const name of ['SmokeA', 'SmokeB', 'SmokeC']) {
@@ -73,7 +106,7 @@ async function main() {
 
   // Cleanly end the smoke test room so Firestore stays clean
   await req(`/api/rooms/${room.data.roomId}/actions`, { method: 'POST', body: JSON.stringify({ type: 'endRoom' }) }, room.data.hostControlToken);
-  console.log('✓ Live smoke test PASSED (health, Firestore persistence, join, draw, guess, asset auth, cleanup)!');
+  console.log('✓ Live smoke test PASSED (health, Firestore persistence, Origin check, WSS upgrade, join, draw, guess, asset auth, cleanup)!');
 }
 
 main().catch((err) => {

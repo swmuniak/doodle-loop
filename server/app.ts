@@ -76,7 +76,8 @@ export function createAppServer(options: {
       ].join('; ')
     );
     if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
-      if (!validateOrigin(req.headers.origin, req.headers.host)) {
+      const fwdHost = req.headers['x-forwarded-host'] as string | undefined;
+      if (!validateOrigin(req.headers.origin, req.headers.host, fwdHost)) {
         res.status(403).json({ error: 'INVALID_ORIGIN', message: 'Request origin rejected.' });
         return;
       }
@@ -131,8 +132,9 @@ export function createAppServer(options: {
       if (!createLimiter.allow(ip)) {
         throw new RoomError(429, 'RATE_LIMITED', 'Too many rooms created recently. Please wait a moment.');
       }
-      const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0] ?? req.protocol;
-      const host = req.headers.host ?? 'localhost:8080';
+      const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim() ?? req.protocol;
+      const fwdHost = (req.headers['x-forwarded-host'] as string)?.split(',')[0]?.trim();
+      const host = fwdHost || req.headers.host || 'localhost:8080';
       const baseUrl = `${proto}://${host}`;
       const result = await roomManager.createRoom(baseUrl);
       res.status(201).json(result);

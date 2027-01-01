@@ -767,7 +767,7 @@ h1, h2, h3, h4 {
 }
 
 .studio-board-wrap--solo {
-  width: min(100%, 760px, calc(54dvh * 4 / 3));
+  width: min(100%, 760px, calc(48dvh * 4 / 3));
   min-height: 240px;
   margin: 0 auto;
 }
