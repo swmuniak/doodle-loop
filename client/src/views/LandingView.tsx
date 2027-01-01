@@ -162,6 +162,9 @@ export const LandingView: React.FC<{
             </div>
           ))}
         </div>
+        <p style={{ marginTop: 14, fontSize: '0.78rem', color: 'var(--ink-muted)' }}>
+          Quick, Draw! bot doodles &amp; dataset by Google Creative Lab (CC BY 4.0).
+        </p>
       </section>
     </main>
   );

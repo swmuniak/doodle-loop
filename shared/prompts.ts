@@ -1,4 +1,9 @@
 import type { Difficulty, PromptChoice, PromptPackId } from './types.js';
+import {
+  formatQuickDrawLabel,
+  FUN_QUICKDRAW_CATEGORIES,
+  QUICKDRAW_COMBO_PROMPTS,
+} from './quickdrawCatalog.js';
 
 type Category = Exclude<PromptPackId, 'mixed'>;
 
@@ -7,7 +12,7 @@ interface RawPromptEntry {
   difficulty: Difficulty;
 }
 
-const RAW_PROMPTS: Record<Exclude<Category, 'custom' | 'classic'>, RawPromptEntry[]> = {
+const RAW_PROMPTS: Record<Exclude<Category, 'custom' | 'classic' | 'quickdraw'>, RawPromptEntry[]> = {
   animals: [
     // Includes PRD starter examples
     { text: 'A raccoon taking a passport photo', difficulty: 'family' },
@@ -259,10 +264,29 @@ const CLASSIC_CHOICES: PromptChoice[] = CLASSIC_SIMPLE_CLUES.map((text, idx) => 
   difficulty: 'family',
 }));
 
+export const QUICKDRAW_SINGLE_CHOICES: PromptChoice[] = FUN_QUICKDRAW_CATEGORIES.map((cat, idx) => ({
+  id: `qd-s-${String(idx + 1).padStart(3, '0')}`,
+  text: formatQuickDrawLabel(cat),
+  category: 'quickdraw',
+  difficulty: 'family',
+}));
+
+export const QUICKDRAW_COMBO_CHOICES: PromptChoice[] = QUICKDRAW_COMBO_PROMPTS.map((combo, idx) => ({
+  id: `qd-c-${String(idx + 1).padStart(3, '0')}`,
+  text: combo.text,
+  category: 'quickdraw',
+  difficulty: 'family',
+}));
+
+export const QUICKDRAW_CHOICES: PromptChoice[] = [
+  ...QUICKDRAW_SINGLE_CHOICES,
+  ...QUICKDRAW_COMBO_CHOICES,
+];
+
 function buildAllPrompts(): PromptChoice[] {
   const out: PromptChoice[] = [];
   for (const [category, entries] of Object.entries(RAW_PROMPTS) as Array<
-    [Exclude<Category, 'custom' | 'classic'>, RawPromptEntry[]]
+    [Exclude<Category, 'custom' | 'classic' | 'quickdraw'>, RawPromptEntry[]]
   >) {
     entries.forEach((entry, idx) => {
       out.push({
@@ -281,6 +305,7 @@ export const ALL_PROMPTS: PromptChoice[] = [...CLASSIC_CHOICES, ...ALL_SCENE_PRO
 
 export const PROMPT_COUNTS_BY_CATEGORY: Record<Exclude<Category, 'custom'>, number> = {
   classic: CLASSIC_CHOICES.length,
+  quickdraw: QUICKDRAW_CHOICES.length,
   animals: RAW_PROMPTS.animals.length,
   everyday: RAW_PROMPTS.everyday.length,
   food: RAW_PROMPTS.food.length,
@@ -293,6 +318,11 @@ export function loadPromptPack(
   difficulty: Difficulty,
   customPrompts: string[] = []
 ): PromptChoice[] {
+  if (packId === 'quickdraw') {
+    // Strictly Quick, Draw! singles & combos only (no custom prompts mixed in)
+    return QUICKDRAW_CHOICES;
+  }
+
   const customEntries: PromptChoice[] = customPrompts
     .map((t) => t.trim())
     .filter((t) => t.length > 0)

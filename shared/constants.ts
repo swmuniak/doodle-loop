@@ -117,6 +117,7 @@ export const AWARD_META = [
 
 export const PACK_OPTIONS = [
   { id: 'classic' as const, label: 'Classic Simple (Telestrations-style)' },
+  { id: 'quickdraw' as const, label: 'Quick, Draw! & Combos' },
   { id: 'mixed' as const, label: 'Silly Scenes (Mixed)' },
   { id: 'animals' as const, label: 'Animals' },
   { id: 'everyday' as const, label: 'Everyday Weirdness' },
@@ -125,3 +126,10 @@ export const PACK_OPTIONS = [
   { id: 'winter' as const, label: 'Winter & Holidays' },
   { id: 'custom' as const, label: 'Custom Only' },
 ];
+
+export const BOT_PERSONAS = [
+  { id: 'doodlebot', nickname: 'DoodleBot', avatarId: 'nib' as const },
+  { id: 'sketchy', nickname: 'Sketchy', avatarId: 'marker' as const },
+  { id: 'inkblot', nickname: 'Inkblot', avatarId: 'inky' as const },
+  { id: 'scribbles', nickname: 'Scribbles', avatarId: 'crayon' as const },
+] as const;

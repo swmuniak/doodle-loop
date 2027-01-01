@@ -1,6 +1,15 @@
 export type GameMode = 'full_loop' | 'extended_loop' | 'two_player';
 export type TempoId = 'quick' | 'standard' | 'relaxed' | 'untimed';
-export type PromptPackId = 'classic' | 'mixed' | 'animals' | 'everyday' | 'food' | 'travel' | 'winter' | 'custom';
+export type PromptPackId =
+  | 'classic'
+  | 'quickdraw'
+  | 'mixed'
+  | 'animals'
+  | 'everyday'
+  | 'food'
+  | 'travel'
+  | 'winter'
+  | 'custom';
 export type Difficulty = 'family' | 'absurd';
 export type StepType = 'prompt' | 'draw' | 'guess';
 export type EntryStatus = 'submitted' | 'skipped';
@@ -49,6 +58,7 @@ export interface RoomSettings {
   difficulty: Difficulty;
   allowCustomStarters: boolean;
   customPrompts: string[];
+  fillWithBots: boolean;
 }
 
 export interface PromptChoice {
@@ -70,6 +80,7 @@ export interface PublicSeatView {
   left: boolean;
   kicked: boolean;
   joinOrder: number;
+  isBot?: boolean;
 }
 
 export interface DisclosedEntryView {
@@ -340,6 +351,7 @@ export interface InternalSeat {
   kicked: boolean;
   joinOrder: number;
   lastSeenAt: number;
+  isBot?: boolean;
 }
 
 export interface InternalEntry {

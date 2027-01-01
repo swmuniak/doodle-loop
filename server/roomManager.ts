@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  BOT_PERSONAS,
   GALLERY_TTL_MS,
   INTERSTITIAL_MS,
   MAX_CUSTOM_PROMPT_LENGTH,
@@ -22,7 +23,13 @@ import {
   computeTotalSteps,
   type Rng,
 } from '../shared/engine.js';
-import { loadPromptPack, RECOVERY_PROMPTS } from '../shared/prompts.js';
+import {
+  loadPromptPack,
+  QUICKDRAW_COMBO_CHOICES,
+  QUICKDRAW_SINGLE_CHOICES,
+  RECOVERY_PROMPTS,
+} from '../shared/prompts.js';
+import { formatQuickDrawLabel, FUN_QUICKDRAW_CATEGORIES } from '../shared/quickdrawCatalog.js';
 import type {
   AvatarId,
   AwardCandidate,
@@ -38,6 +45,7 @@ import type {
   InternalSeat,
   PlayerSnapshot,
   PrivateAssignment,
+  PromptChoice,
   PublicRoomState,
   PublicSeatView,
   ReactionType,
@@ -50,6 +58,11 @@ import {
   validateStrokeOps,
   validateSubmittedImage,
 } from './imageValidation.js';
+import {
+  generateBotDrawingForText,
+  generateBotDrawingSyncFromBank,
+  generateBotGuessForImage,
+} from './quickdrawEngine.js';
 import type { PersistenceStore, StoredAsset } from './persistence/store.js';
 import {
   generateOpaqueToken,
@@ -89,6 +102,7 @@ const DEFAULT_SETTINGS: RoomSettings = {
   difficulty: 'family',
   allowCustomStarters: true,
   customPrompts: [],
+  fillWithBots: false,
 };
 
 const VALID_AVATARS = new Set<AvatarId>([
@@ -122,6 +136,7 @@ export class RoomManager {
   private readonly draftAssetCache = new Map<string, Map<string, StoredAsset>>();
   private readonly roomCodeExpiryCache = new Map<string, number>();
   private readonly reclaimPickups = new Map<string, ReclaimPickup>();
+  private readonly botTaskKeys = new Set<string>();
   private readonly listeners = new Set<RoomUpdateListener>();
   private readonly sweeper: NodeJS.Timeout;
   private readonly watchdog: NodeJS.Timeout;
@@ -141,6 +156,281 @@ export class RoomManager {
       this.runDeadlineWatchdog();
     }, 2_000);
     this.watchdog.unref?.();
+  }
+
+  private roomHasActiveBots(room: InternalRoom): boolean {
+    if (room.phase === 'LOBBY') {
+      return room.seats.some((s) => s.isBot && !s.left && !s.kicked);
+    }
+    const seatMap = new Map(room.seats.map((s) => [s.seatId, s]));
+    return room.roster.some((id) => Boolean(seatMap.get(id)?.isBot));
+  }
+
+  private syncBotSeatsUnsafe(room: InternalRoom): void {
+    if (room.phase !== 'LOBBY') return;
+    const activeHumans = room.seats.filter((s) => !s.isBot && !s.left && !s.kicked);
+    const desiredBots =
+      room.settings.fillWithBots && activeHumans.length >= 2 && activeHumans.length <= 4
+        ? 6 - activeHumans.length
+        : 0;
+    const activeBots = room.seats.filter((s) => s.isBot && !s.left && !s.kicked);
+
+    if (activeBots.length > desiredBots) {
+      const dropIds = new Set(activeBots.slice(desiredBots).map((b) => b.seatId));
+      room.seats = room.seats.filter((s) => !dropIds.has(s.seatId));
+    } else if (activeBots.length < desiredBots) {
+      const usedBase = new Set(activeBots.map((b) => b.baseNickname.toLowerCase()));
+      const takenNicknames = room.seats.filter((s) => !s.left && !s.kicked).map((s) => s.nickname);
+      const needed = desiredBots - activeBots.length;
+      for (let i = 0; i < needed; i++) {
+        const persona =
+          BOT_PERSONAS.find((p) => !usedBase.has(p.nickname.toLowerCase())) ??
+          BOT_PERSONAS[i % BOT_PERSONAS.length];
+        usedBase.add(persona.nickname.toLowerCase());
+        const nickname = disambiguateNickname(persona.nickname, takenNicknames);
+        takenNicknames.push(nickname);
+        room.seats.push({
+          seatId: `bot_${persona.id}_${crypto.randomBytes(2).toString('hex')}`,
+          seatTokenHash: '',
+          nickname,
+          baseNickname: persona.nickname,
+          avatarId: persona.avatarId,
+          connected: true,
+          ready: true,
+          waitingForNextGame: false,
+          left: false,
+          kicked: false,
+          joinOrder: room.seats.length + 1,
+          lastSeenAt: Date.now(),
+          isBot: true,
+        });
+      }
+    }
+
+    if (desiredBots > 0) {
+      room.settings.promptPack = 'quickdraw';
+      room.settings.allowCustomStarters = false;
+    }
+  }
+
+  private dealBalancedQuickDrawChoices(
+    roster: readonly string[],
+    excludePromptIds: readonly string[],
+    choicesPerSeat = 3
+  ): { bySeat: Record<string, PromptChoice[]>; reservedIds: string[] } {
+    const exclude = new Set(excludePromptIds);
+    const freshSingles = shuffle(
+      QUICKDRAW_SINGLE_CHOICES.filter((p) => !exclude.has(p.id)),
+      this.rng
+    );
+    const freshCombos = shuffle(
+      QUICKDRAW_COMBO_CHOICES.filter((p) => !exclude.has(p.id)),
+      this.rng
+    );
+    const singlesPool =
+      freshSingles.length >= roster.length * 2
+        ? freshSingles
+        : [...freshSingles, ...shuffle(QUICKDRAW_SINGLE_CHOICES.filter((p) => exclude.has(p.id)), this.rng)];
+    const combosPool =
+      freshCombos.length >= roster.length * 2
+        ? freshCombos
+        : [...freshCombos, ...shuffle(QUICKDRAW_COMBO_CHOICES.filter((p) => exclude.has(p.id)), this.rng)];
+
+    let sIdx = 0;
+    let cIdx = 0;
+    const bySeat: Record<string, PromptChoice[]> = {};
+    const reservedIds: string[] = [];
+
+    for (let r = 0; r < roster.length; r++) {
+      const seatId = roster[r];
+      // Alternate 2 combos + 1 single and 1 combo + 2 singles for fun variety
+      const comboTarget = r % 2 === 0 ? 2 : 1;
+      const singleTarget = Math.max(0, choicesPerSeat - comboTarget);
+      const hand: PromptChoice[] = [];
+      for (let i = 0; i < comboTarget && cIdx < combosPool.length; i++) {
+        const c = combosPool[cIdx++];
+        hand.push(c);
+        reservedIds.push(c.id);
+      }
+      for (let i = 0; i < singleTarget && sIdx < singlesPool.length; i++) {
+        const s = singlesPool[sIdx++];
+        hand.push(s);
+        reservedIds.push(s.id);
+      }
+      bySeat[seatId] = shuffle(hand, this.rng);
+    }
+    return { bySeat, reservedIds };
+  }
+
+  private scheduleBotSubmissions(roomId: string, roundId: string, step: number): void {
+    const key = `${roomId}:${roundId}:${step}`;
+    if (this.botTaskKeys.has(key)) return;
+    this.botTaskKeys.add(key);
+
+    const timer = setTimeout(() => {
+      void this.executeBotSubmissions(roomId, roundId, step, key);
+    }, 90);
+    timer.unref?.();
+  }
+
+  private async executeBotSubmissions(
+    roomId: string,
+    roundId: string,
+    step: number,
+    key: string
+  ): Promise<void> {
+    try {
+      // Phase A: snapshot pending bot tasks inside lock
+      let expectedPhase: 'CHOOSE' | 'DRAW' | 'GUESS' | null = null;
+      const tasks: Array<{
+        seatId: string;
+        type: 'prompt' | 'draw' | 'guess';
+        choiceText?: string;
+        promptText?: string;
+        assetBytes?: Buffer;
+      }> = [];
+
+      await this.withLock(roomId, async () => {
+        const room = await this.loadRoomUnsafe(roomId);
+        if (!room || room.paused || room.roundId !== roundId || room.step !== step) return;
+        if (room.phase !== 'CHOOSE' && room.phase !== 'DRAW' && room.phase !== 'GUESS') return;
+        expectedPhase = room.phase;
+
+        const seatMap = new Map(room.seats.map((s) => [s.seatId, s]));
+        const type = stepTypeForStep(step);
+
+        for (let seatIndex = 0; seatIndex < room.roster.length; seatIndex++) {
+          const seatId = room.roster[seatIndex];
+          const seat = seatMap.get(seatId);
+          if (!seat?.isBot || room.stepSubmissions[seatId]) continue;
+
+          if (type === 'prompt') {
+            const st = room.starters[seatId];
+            const choices = st?.choices ?? [];
+            const combos = choices.filter((c) => c.id.startsWith('qd-c-'));
+            const pick =
+              combos.length > 0 && this.rng() < 0.55
+                ? combos[Math.floor(this.rng() * combos.length)]
+                : choices[Math.floor(this.rng() * choices.length)];
+            tasks.push({
+              seatId,
+              type: 'prompt',
+              choiceText:
+                pick?.text ??
+                formatQuickDrawLabel(
+                  FUN_QUICKDRAW_CATEGORIES[Math.floor(this.rng() * FUN_QUICKDRAW_CATEGORIES.length)]
+                ),
+            });
+          } else {
+            const chainIndex = chainIndexForSeat(seatIndex, step, room.roster.length);
+            const chain = room.chains[chainIndex];
+            const prevEntry = chain?.entries.find((e) => e.step === step - 1);
+            if (type === 'draw') {
+              const promptText =
+                prevEntry && prevEntry.status !== 'skipped' && prevEntry.text
+                  ? prevEntry.text
+                  : formatQuickDrawLabel(
+                      FUN_QUICKDRAW_CATEGORIES[Math.floor(this.rng() * FUN_QUICKDRAW_CATEGORIES.length)]
+                    );
+              tasks.push({ seatId, type: 'draw', promptText });
+            } else {
+              let assetBytes: Buffer | undefined;
+              if (prevEntry?.assetId) {
+                if (prevEntry.assetId.startsWith('recovery:')) {
+                  assetBytes = renderRecoveryPngBuffer(prevEntry.assetId.slice('recovery:'.length));
+                } else {
+                  const stored =
+                    this.draftAssetCache.get(roomId)?.get(prevEntry.assetId) ??
+                    (await this.store.getAsset(roomId, prevEntry.assetId));
+                  assetBytes = stored?.bytes;
+                }
+              }
+              tasks.push({ seatId, type: 'guess', assetBytes });
+            }
+          }
+        }
+      });
+
+      if (!expectedPhase || tasks.length === 0) return;
+
+      // Phase B: compute drawings & ONNX guesses OUTSIDE room lock
+      const computed = await Promise.all(
+        tasks.map(async (task) => {
+          if (task.type === 'prompt') {
+            return { seatId: task.seatId, type: 'prompt' as const, text: task.choiceText! };
+          }
+          if (task.type === 'draw') {
+            const res = await generateBotDrawingForText(task.promptText ?? '', this.rng);
+            return { seatId: task.seatId, type: 'draw' as const, png: res.png };
+          }
+          if (task.assetBytes) {
+            const guess = await generateBotGuessForImage(task.assetBytes, this.rng);
+            return { seatId: task.seatId, type: 'guess' as const, text: guess.text };
+          }
+          const fallback =
+            FUN_QUICKDRAW_CATEGORIES[Math.floor(this.rng() * FUN_QUICKDRAW_CATEGORIES.length)] ?? 'cat';
+          return { seatId: task.seatId, type: 'guess' as const, text: formatQuickDrawLabel(fallback) };
+        })
+      );
+
+      // Phase C: commit results inside lock if step is still active
+      await this.withLock(roomId, async () => {
+        const room = await this.loadRoomUnsafe(roomId);
+        if (
+          !room ||
+          room.paused ||
+          room.roundId !== roundId ||
+          room.step !== step ||
+          room.phase !== expectedPhase
+        ) {
+          return;
+        }
+        let anyRecorded = false;
+        for (const item of computed) {
+          if (room.stepSubmissions[item.seatId]) continue;
+          if (item.type === 'prompt' || item.type === 'guess') {
+            await this.recordEntryUnsafe(room, item.seatId, {
+              status: 'submitted',
+              isRecovery: false,
+              text: item.text,
+            });
+            anyRecorded = true;
+          } else {
+            const assetId = `a_${room.roundId}_${room.step}_${item.seatId}_${crypto.randomBytes(3).toString('hex')}`;
+            await this.store.saveAsset(
+              room.roomId,
+              assetId,
+              {
+                assetId,
+                roomId: room.roomId,
+                roundId: room.roundId,
+                step: room.step,
+                seatId: item.seatId,
+                mime: 'image/png',
+                sizeBytes: item.png.length,
+                createdAt: Date.now(),
+                isDraft: false,
+              },
+              item.png
+            );
+            await this.recordEntryUnsafe(room, item.seatId, {
+              status: 'submitted',
+              isRecovery: false,
+              assetId,
+              assetMime: 'image/png',
+            });
+            anyRecorded = true;
+          }
+        }
+        if (anyRecorded) {
+          await this.maybeSealIfAllSubmittedUnsafe(room);
+        }
+      });
+    } catch (err) {
+      console.error('Bot submission failed for room', roomId, err instanceof Error ? err.message : err);
+    } finally {
+      this.botTaskKeys.delete(key);
+    }
   }
 
   private pruneReclaimPickups(): void {
@@ -512,8 +802,9 @@ export class RoomManager {
     const room = await this.loadRoomUnsafe(roomId);
     if (!room || room.phase === 'CLOSED') return { exists: false, maxPlayers: MAX_PLAYERS };
     const activeCount = room.seats.filter((s) => !s.left && !s.kicked).length;
+    const activeHumans = room.seats.filter((s) => !s.isBot && !s.left && !s.kicked).length;
     const rejoinableSeats = room.seats
-      .filter((s) => !s.kicked && (!s.connected || s.left))
+      .filter((s) => !s.isBot && !s.kicked && (!s.connected || s.left))
       .map((s) => ({
         seatId: s.seatId,
         nickname: s.nickname,
@@ -526,7 +817,7 @@ export class RoomManager {
       phase: room.phase,
       playerCount: activeCount,
       maxPlayers: MAX_PLAYERS,
-      full: activeCount >= MAX_PLAYERS,
+      full: activeHumans >= MAX_PLAYERS,
       rejoinableSeats,
     };
   }
@@ -548,11 +839,12 @@ export class RoomManager {
       }
       await this.reconcileExpiredDeadlineIfNeeded(room);
 
-      const occupyingSeats = room.seats.filter((s) => !s.left && !s.kicked);
-      if (occupyingSeats.length >= MAX_PLAYERS) {
+      const occupyingHumans = room.seats.filter((s) => !s.isBot && !s.left && !s.kicked);
+      if (occupyingHumans.length >= MAX_PLAYERS) {
         throw new RoomError(409, 'ROOM_FULL', 'Room is full (8/8 players).');
       }
 
+      const occupyingSeats = room.seats.filter((s) => !s.left && !s.kicked);
       const baseNickname = sanitizePlainText(rawNickname, 20);
       if (!baseNickname) {
         throw new RoomError(400, 'INVALID_NICKNAME', 'Please enter a nickname (1–20 characters).');
@@ -584,9 +876,10 @@ export class RoomManager {
         lastSeenAt: now,
       };
       room.seats.push(seat);
+      this.syncBotSeatsUnsafe(room);
 
       if (!room.captainSeatId) {
-        const eligible = room.seats.find((s) => !s.left && !s.kicked && !s.waitingForNextGame);
+        const eligible = room.seats.find((s) => !s.isBot && !s.left && !s.kicked && !s.waitingForNextGame);
         if (eligible) room.captainSeatId = eligible.seatId;
       }
 
@@ -686,7 +979,7 @@ export class RoomManager {
         throw new RoomError(404, 'ROOM_CLOSED', 'That room has ended.');
       }
       const seat = room.seats.find((s) => s.seatId === seatId && !s.kicked);
-      if (!seat) {
+      if (!seat || seat.isBot) {
         throw new RoomError(404, 'SEAT_NOT_FOUND', 'That player seat is not available to reclaim.');
       }
       if (!room.reclaimRequests) room.reclaimRequests = [];
@@ -948,6 +1241,7 @@ export class RoomManager {
           seat.ready = false;
           seat.seatTokenHash = hashToken(generateOpaqueToken()); // revoke old token
           this.electCaptainIfNeeded(room, seat.seatId);
+          this.syncBotSeatsUnsafe(room);
           for (const l of this.listeners) l.onSeatKicked(room.roomId, seat.seatId);
           room.revision++;
           await this.saveRoomUnsafe(room, prevRev);
@@ -966,9 +1260,12 @@ export class RoomManager {
           if (s.tempo && ['quick', 'standard', 'relaxed', 'untimed'].includes(s.tempo)) {
             room.settings.tempo = s.tempo;
           }
+          if (typeof s.fillWithBots === 'boolean') {
+            room.settings.fillWithBots = s.fillWithBots;
+          }
           if (
             s.promptPack &&
-            ['classic', 'mixed', 'animals', 'everyday', 'food', 'travel', 'winter', 'custom'].includes(s.promptPack)
+            ['classic', 'quickdraw', 'mixed', 'animals', 'everyday', 'food', 'travel', 'winter', 'custom'].includes(s.promptPack)
           ) {
             room.settings.promptPack = s.promptPack;
           }
@@ -984,6 +1281,7 @@ export class RoomManager {
               .filter((p) => p.length > 0)
               .slice(0, 64);
           }
+          this.syncBotSeatsUnsafe(room);
           room.revision++;
           await this.saveRoomUnsafe(room, prevRev);
           break;
@@ -1010,17 +1308,23 @@ export class RoomManager {
           if (st.rerollUsed) {
             throw new RoomError(409, 'REROLL_USED', 'You already used your one reroll.');
           }
-          const deck = loadPromptPack(
-            room.settings.promptPack,
-            room.settings.difficulty,
-            room.settings.customPrompts
-          );
-          const fresh = rerollStarterChoices(
-            deck,
-            [...room.usedPromptIdsPrevRound, ...room.usedPromptIdsCurrentRound],
-            this.rng,
-            3
-          );
+          const hasBots = this.roomHasActiveBots(room);
+          const fresh = hasBots
+            ? this.dealBalancedQuickDrawChoices(
+                [seat.seatId],
+                [...room.usedPromptIdsPrevRound, ...room.usedPromptIdsCurrentRound],
+                3
+              ).bySeat[seat.seatId]
+            : rerollStarterChoices(
+                loadPromptPack(
+                  room.settings.promptPack,
+                  room.settings.difficulty,
+                  room.settings.customPrompts
+                ),
+                [...room.usedPromptIdsPrevRound, ...room.usedPromptIdsCurrentRound],
+                this.rng,
+                3
+              );
           st.choices = fresh;
           st.rerollUsed = true;
           for (const c of fresh) room.usedPromptIdsCurrentRound.push(c.id);
@@ -1047,8 +1351,14 @@ export class RoomManager {
 
           let chosenText = '';
           if (typeof action.customText === 'string' && action.customText.trim().length > 0) {
-            if (!room.settings.allowCustomStarters) {
-              throw new RoomError(403, 'CUSTOM_DISABLED', 'Custom starter phrases are turned off.');
+            if (this.roomHasActiveBots(room) || !room.settings.allowCustomStarters) {
+              throw new RoomError(
+                403,
+                'CUSTOM_DISABLED',
+                this.roomHasActiveBots(room)
+                  ? 'Custom starters are off when Quick, Draw! bots are playing.'
+                  : 'Custom starter phrases are turned off.'
+              );
             }
             chosenText = sanitizePlainText(action.customText, MAX_CUSTOM_PROMPT_LENGTH);
           } else if (typeof action.promptId === 'string') {
@@ -1222,6 +1532,9 @@ export class RoomManager {
           room.previousPhase = null;
           room.revision++;
           await this.saveRoomUnsafe(room, prevRev);
+          if (['CHOOSE', 'DRAW', 'GUESS'].includes(room.phase) && this.roomHasActiveBots(room)) {
+            this.scheduleBotSubmissions(room.roomId, room.roundId, room.step);
+          }
           break;
         }
 
@@ -1267,6 +1580,9 @@ export class RoomManager {
           if (!target || target.kicked) {
             throw new RoomError(404, 'SEAT_NOT_FOUND', 'Player seat not found.');
           }
+          if (target.isBot) {
+            throw new RoomError(400, 'BOT_SEAT', 'Turn off Quick, Draw! bots to remove bot players.');
+          }
           target.kicked = true;
           target.connected = false;
           target.ready = false;
@@ -1275,6 +1591,7 @@ export class RoomManager {
             room.reclaimRequests = room.reclaimRequests.filter((r) => r.seatId !== target.seatId);
           }
           this.electCaptainIfNeeded(room, target.seatId);
+          this.syncBotSeatsUnsafe(room);
           for (const l of this.listeners) l.onSeatKicked(room.roomId, target.seatId);
           room.revision++;
           await this.saveRoomUnsafe(room, prevRev);
@@ -1285,12 +1602,12 @@ export class RoomManager {
           requireHost();
           const targetId = String(action.seatId ?? '');
           const target = room.seats.find((s) => s.seatId === targetId);
-          if (!target || target.kicked) {
+          if (!target || target.kicked || target.isBot) {
             throw new RoomError(404, 'SEAT_NOT_FOUND', 'Cannot restore that seat.');
           }
           if (target.left) {
-            const activeCount = room.seats.filter((s) => !s.left && !s.kicked).length;
-            if (activeCount >= MAX_PLAYERS) {
+            const activeHumans = room.seats.filter((s) => !s.isBot && !s.left && !s.kicked).length;
+            if (activeHumans >= MAX_PLAYERS) {
               throw new RoomError(409, 'ROOM_FULL', 'Room is currently full.');
             }
           }
@@ -1300,6 +1617,7 @@ export class RoomManager {
           if (room.reclaimRequests) {
             room.reclaimRequests = room.reclaimRequests.filter((r) => r.seatId !== target.seatId);
           }
+          this.syncBotSeatsUnsafe(room);
           for (const l of this.listeners) l.onSeatKicked(room.roomId, target.seatId);
           extra = { seatId: target.seatId, seatToken: recoveryToken, nickname: target.nickname };
           room.revision++;
@@ -1314,14 +1632,14 @@ export class RoomManager {
           if (!reqItem) {
             throw new RoomError(404, 'REQUEST_NOT_FOUND', 'Rejoin request is no longer pending.');
           }
-          const target = room.seats.find((s) => s.seatId === reqItem.seatId && !s.kicked);
+          const target = room.seats.find((s) => s.seatId === reqItem.seatId && !s.kicked && !s.isBot);
           if (!target) {
             room.reclaimRequests = (room.reclaimRequests ?? []).filter((r) => r.requestId !== requestId);
             throw new RoomError(404, 'SEAT_NOT_FOUND', 'Player seat no longer available.');
           }
           if (target.left) {
-            const activeCount = room.seats.filter((s) => !s.left && !s.kicked).length;
-            if (activeCount >= MAX_PLAYERS) {
+            const activeHumans = room.seats.filter((s) => !s.isBot && !s.left && !s.kicked).length;
+            if (activeHumans >= MAX_PLAYERS) {
               throw new RoomError(409, 'ROOM_FULL', 'Room is currently full.');
             }
           }
@@ -1330,6 +1648,7 @@ export class RoomManager {
           target.connected = true;
           target.lastSeenAt = Date.now();
           target.seatTokenHash = hashToken(freshToken);
+          this.syncBotSeatsUnsafe(room);
           for (const l of this.listeners) l.onSeatKicked(room.roomId, target.seatId);
           room.reclaimRequests = (room.reclaimRequests ?? []).filter((r) => r.seatId !== target.seatId);
           this.reclaimPickups.set(requestId, {
@@ -1361,7 +1680,7 @@ export class RoomManager {
         case 'transferHost': {
           requireHost();
           const targetId = String(action.seatId ?? '');
-          const target = room.seats.find((s) => s.seatId === targetId && !s.left && !s.kicked);
+          const target = room.seats.find((s) => s.seatId === targetId && !s.isBot && !s.left && !s.kicked);
           if (!target) {
             throw new RoomError(404, 'SEAT_NOT_FOUND', 'Eligible player not found.');
           }
@@ -1612,9 +1931,10 @@ export class RoomManager {
           for (const s of room.seats) {
             if (!s.left && !s.kicked) {
               s.waitingForNextGame = false;
-              s.ready = false;
+              s.ready = Boolean(s.isBot);
             }
           }
+          this.syncBotSeatsUnsafe(room);
           this.draftCache.delete(room.roomId);
           this.draftAssetCache.delete(room.roomId);
           await this.store.deleteDraftsForRoom(room.roomId);
@@ -1644,15 +1964,23 @@ export class RoomManager {
   private electCaptainIfNeeded(room: InternalRoom, departedSeatId: string): void {
     if (room.captainSeatId !== departedSeatId) return;
     const next =
-      room.seats.find((s) => !s.left && !s.kicked && s.connected && !s.waitingForNextGame) ??
-      room.seats.find((s) => !s.left && !s.kicked && !s.waitingForNextGame) ??
-      room.seats.find((s) => !s.left && !s.kicked);
+      room.seats.find((s) => !s.isBot && !s.left && !s.kicked && s.connected && !s.waitingForNextGame) ??
+      room.seats.find((s) => !s.isBot && !s.left && !s.kicked && !s.waitingForNextGame) ??
+      room.seats.find((s) => !s.isBot && !s.left && !s.kicked);
     room.captainSeatId = next?.seatId ?? null;
   }
 
   private async startRoundUnsafe(room: InternalRoom): Promise<void> {
+    this.syncBotSeatsUnsafe(room);
+    const eligibleHumans = room.seats.filter((s) => !s.isBot && !s.left && !s.kicked);
+    if (eligibleHumans.length < 2) {
+      throw new RoomError(409, 'NOT_ENOUGH_PLAYERS', 'At least 2 human players are needed to start a round.');
+    }
     const eligibleSeats = room.seats.filter((s) => !s.left && !s.kicked);
-    const resolved = resolveModeForPlayerCount(room.settings.mode, eligibleSeats.length);
+    const hasBots = eligibleSeats.some((s) => Boolean(s.isBot));
+    const resolved = hasBots
+      ? { ok: true as const, mode: 'full_loop' as GameMode }
+      : resolveModeForPlayerCount(room.settings.mode, eligibleSeats.length);
     if (!resolved.ok) {
       throw new RoomError(409, 'NOT_ENOUGH_PLAYERS', resolved.reason);
     }
@@ -1666,18 +1994,19 @@ export class RoomManager {
       eligibleSeats.map((s) => s.seatId),
       this.rng
     );
-    const deck = loadPromptPack(
-      room.settings.promptPack,
-      room.settings.difficulty,
-      room.settings.customPrompts
-    );
-    const { bySeat, reservedIds } = assignUniqueStarterChoices(
-      roster,
-      deck,
-      room.usedPromptIdsPrevRound,
-      this.rng,
-      3
-    );
+    const { bySeat, reservedIds } = hasBots
+      ? this.dealBalancedQuickDrawChoices(roster, room.usedPromptIdsPrevRound, 3)
+      : assignUniqueStarterChoices(
+          roster,
+          loadPromptPack(
+            room.settings.promptPack,
+            room.settings.difficulty,
+            room.settings.customPrompts
+          ),
+          room.usedPromptIdsPrevRound,
+          this.rng,
+          3
+        );
 
     room.roundNumber++;
     room.roundId = `rd_${crypto.randomBytes(6).toString('base64url')}`;
@@ -1724,6 +2053,9 @@ export class RoomManager {
     await this.store.deleteDraftsForRoom(room.roomId);
     room.revision++;
     await this.saveRoomUnsafe(room);
+    if (hasBots) {
+      this.scheduleBotSubmissions(room.roomId, room.roundId, 0);
+    }
   }
 
   private async recordEntryUnsafe(
@@ -1800,11 +2132,80 @@ export class RoomManager {
   ): Promise<void> {
     const type = stepTypeForStep(room.step);
 
-    // Fill any unsubmitted seat atomically using last valid draft OR explicit skip + recovery
-    for (const seatId of room.roster) {
+    // Fill any unsubmitted seat atomically using last valid draft OR bot bank OR explicit skip
+    for (let seatIndex = 0; seatIndex < room.roster.length; seatIndex++) {
+      const seatId = room.roster[seatIndex];
       if (room.stepSubmissions[seatId]) continue;
       const seat = room.seats.find((s) => s.seatId === seatId);
       const isDisconnected = !seat || !seat.connected || seat.left || seat.kicked;
+
+      if (seat?.isBot) {
+        const chainIndex = chainIndexForSeat(seatIndex, room.step, room.roster.length);
+        const chain = room.chains[chainIndex];
+        const prevEntry = chain?.entries.find((e) => e.step === room.step - 1);
+        if (type === 'prompt') {
+          const st = room.starters[seatId];
+          const choiceText =
+            st?.choices[0]?.text ??
+            formatQuickDrawLabel(
+              FUN_QUICKDRAW_CATEGORIES[Math.floor(this.rng() * FUN_QUICKDRAW_CATEGORIES.length)]
+            );
+          await this.recordEntryUnsafe(room, seatId, {
+            status: 'submitted',
+            isRecovery: false,
+            text: choiceText,
+          });
+        } else if (type === 'draw') {
+          const promptText = prevEntry?.status !== 'skipped' && prevEntry?.text ? prevEntry.text : '';
+          const { png } = generateBotDrawingSyncFromBank(promptText, this.rng);
+          const assetId = `a_${room.roundId}_${room.step}_${seatId}_${crypto.randomBytes(3).toString('hex')}`;
+          await this.store.saveAsset(
+            room.roomId,
+            assetId,
+            {
+              assetId,
+              roomId: room.roomId,
+              roundId: room.roundId,
+              step: room.step,
+              seatId,
+              mime: 'image/png',
+              sizeBytes: png.length,
+              createdAt: Date.now(),
+              isDraft: false,
+            },
+            png
+          );
+          await this.recordEntryUnsafe(room, seatId, {
+            status: 'submitted',
+            isRecovery: false,
+            assetId,
+            assetMime: 'image/png',
+          });
+        } else {
+          // Guess fallback if host ended step before background ONNX completed
+          let guessText = formatQuickDrawLabel(
+            FUN_QUICKDRAW_CATEGORIES[Math.floor(this.rng() * FUN_QUICKDRAW_CATEGORIES.length)]
+          );
+          if (prevEntry?.assetId) {
+            const bytes = prevEntry.assetId.startsWith('recovery:')
+              ? renderRecoveryPngBuffer(prevEntry.assetId.slice('recovery:'.length))
+              : (
+                  this.draftAssetCache.get(room.roomId)?.get(prevEntry.assetId) ??
+                  (await this.store.getAsset(room.roomId, prevEntry.assetId))
+                )?.bytes;
+            if (bytes) {
+              const g = await generateBotGuessForImage(bytes, this.rng).catch(() => null);
+              if (g?.text) guessText = g.text;
+            }
+          }
+          await this.recordEntryUnsafe(room, seatId, {
+            status: 'submitted',
+            isRecovery: false,
+            text: guessText,
+          });
+        }
+        continue;
+      }
 
       if (type === 'prompt') {
         const st = room.starters[seatId];
@@ -1931,6 +2332,9 @@ export class RoomManager {
     room.extendedThisStep = false;
     room.revision++;
     await this.saveRoomUnsafe(room);
+    if (this.roomHasActiveBots(room)) {
+      this.scheduleBotSubmissions(room.roomId, room.roundId, room.step);
+    }
   }
 
   private advanceRevealUnsafe(room: InternalRoom): void {
@@ -2117,6 +2521,7 @@ export class RoomManager {
         left: s.left,
         kicked: s.kicked,
         joinOrder: s.joinOrder,
+        isBot: Boolean(s.isBot),
       }));
   }
 
@@ -2315,7 +2720,7 @@ export class RoomManager {
         great_doodle: Object.keys(room.awardVotes.great_doodle).length,
         best_guess: Object.keys(room.awardVotes.best_guess).length,
       },
-      totalEligibleVoters: room.roster.length,
+      totalEligibleVoters: room.roster.filter((id) => !room.seats.find((s) => s.seatId === id)?.isBot).length,
       candidates: {
         biggest_detour: biggestDetourCandidates,
         great_doodle: greatDoodleCandidates,
@@ -2418,7 +2823,7 @@ export class RoomManager {
           draftSavedAt: matchDraft?.updatedAt,
           promptChoices: sub ? undefined : st?.choices,
           rerollUsed: st?.rerollUsed ?? false,
-          allowCustomStarters: room.settings.allowCustomStarters,
+          allowCustomStarters: !this.roomHasActiveBots(room) && room.settings.allowCustomStarters,
         };
       } else {
         const seatIndex = room.roster.indexOf(seat.seatId);

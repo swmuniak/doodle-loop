@@ -743,7 +743,14 @@ export const PhoneView: React.FC<{
             <span className="pill pill--yellow">You’re the room captain</span>
           )}
           <p style={{ color: 'var(--ink-soft)', margin: 0 }}>
-            {pub.activePlayerCount} / 8 players in the room. Watch the TV screen to begin!
+            {(() => {
+              const active = pub.seats.filter((s) => !s.left && !s.kicked);
+              const bots = active.filter((s) => s.isBot).length;
+              const humans = active.length - bots;
+              return bots > 0
+                ? `${humans} humans + ${bots} Quick, Draw! bots (${active.length} total). Watch the TV screen to begin!`
+                : `${pub.activePlayerCount} / 8 players in the room. Watch the TV screen to begin!`;
+            })()}
           </p>
           <button
             type="button"

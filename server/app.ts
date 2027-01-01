@@ -14,6 +14,7 @@ import {
   validateOrigin,
 } from './security.js';
 import { WsHub } from './wsHub.js';
+import { getQuickDrawEngineHealth, warmupQuickDrawEngine } from './quickdrawEngine.js';
 
 const JoinSchema = z.object({
   nickname: z.string().min(1).max(MAX_NICKNAME_LENGTH),
@@ -49,6 +50,7 @@ export function createAppServer(options: {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
+  warmupQuickDrawEngine();
   const roomManager = new RoomManager(store);
 
   const createLimiter = new SlidingWindowRateLimiter(Math.round(15 * rateLimitScale), 60_000);
@@ -89,11 +91,14 @@ export function createAppServer(options: {
     const meta = (
       store as { getHealthMeta?: () => { degraded: boolean; reason: string | null } }
     ).getHealthMeta?.();
+    const qd = getQuickDrawEngineHealth();
     res.json({
       ok: true,
       version: APP_VERSION,
       store: store.kind,
       firestoreDegraded: Boolean(meta?.degraded),
+      quickdrawReady: qd.modelLoaded && qd.bankCategories >= 345,
+      quickdrawBankCategories: qd.bankCategories,
       serverNow: Date.now(),
     });
   });

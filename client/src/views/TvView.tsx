@@ -215,6 +215,10 @@ export const TvView: React.FC<{
   const joinUrl = `${window.location.origin}/j/${pub.code}`;
   const shortJoin = `${window.location.host}/j/${pub.code}`;
   const occupyingSeats = pub.seats.filter((s) => !s.left && !s.kicked);
+  const humanSeats = occupyingSeats.filter((s) => !s.isBot);
+  const botSeats = occupyingSeats.filter((s) => s.isBot);
+  const botsActive = botSeats.length > 0;
+  const canUseBots = humanSeats.length >= 2 && humanSeats.length <= 4;
   const leftColumn = Array.from({ length: 4 }, (_, i) => occupyingSeats[i] ?? null);
   const rightColumn = Array.from({ length: 4 }, (_, i) => occupyingSeats[i + 4] ?? null);
 
@@ -327,13 +331,14 @@ export const TvView: React.FC<{
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: '1.25rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {seat.nickname}
+                        {seat.isBot && <span className="pill pill--blue" style={{ marginLeft: 8, fontSize: '0.68rem' }}>BOT</span>}
                         {seat.isCaptain && <span className="pill pill--yellow" style={{ marginLeft: 8, fontSize: '0.7rem' }}>Captain</span>}
                       </div>
-                      <div style={{ fontSize: '0.9rem', fontWeight: 700, color: seat.ready ? 'var(--green-dark)' : 'var(--ink-muted)' }}>
-                        {!seat.connected ? 'Reconnecting...' : seat.ready ? 'Ready!' : 'Joined'}
+                      <div style={{ fontSize: '0.9rem', fontWeight: 700, color: seat.isBot || seat.ready ? 'var(--green-dark)' : 'var(--ink-muted)' }}>
+                        {seat.isBot ? 'Quick, Draw! AI' : !seat.connected ? 'Reconnecting...' : seat.ready ? 'Ready!' : 'Joined'}
                       </div>
                     </div>
-                    {canControl && (
+                    {canControl && !seat.isBot && (
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                         {!seat.connected && (
                           <button
@@ -386,15 +391,65 @@ export const TvView: React.FC<{
                 {shortJoin}
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
-                <span className="pill pill--blue">{occupyingSeats.length} / 8 Players</span>
+                <span className="pill pill--blue">
+                  {botsActive
+                    ? `${humanSeats.length} Humans + ${botSeats.length} Bots`
+                    : `${occupyingSeats.length} / 8 Players`}
+                </span>
                 <span className="pill">{TEMPOS[pub.settings.tempo].label}</span>
-                <span className="pill">{pub.settings.mode === 'extended_loop' ? 'Extended' : pub.settings.mode === 'two_player' ? '2-Player Twist' : 'Full Loop'}</span>
+                <span className="pill">
+                  {botsActive
+                    ? 'Quick, Draw! Loop'
+                    : pub.settings.mode === 'extended_loop'
+                      ? 'Extended'
+                      : pub.settings.mode === 'two_player'
+                        ? '2-Player Twist'
+                        : 'Full Loop'}
+                </span>
               </div>
 
-              {occupyingSeats.length === 2 && (
-                <p style={{ fontSize: '0.88rem', color: 'var(--ink-soft)', margin: '2px 0' }}>
-                  2-player Pass & Twist: 2 chains × 6 alternating draw & guess turns.
+              {canControl && canUseBots && (
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontWeight: 800,
+                    fontSize: '0.9rem',
+                    cursor: 'pointer',
+                    background: pub.settings.fillWithBots ? 'rgba(54, 104, 184, 0.12)' : 'rgba(23, 40, 58, 0.05)',
+                    border: `2px solid ${pub.settings.fillWithBots ? 'var(--blue)' : 'rgba(23, 40, 58, 0.16)'}`,
+                    borderRadius: 12,
+                    padding: '8px 12px',
+                    width: '100%',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <input
+                    id="toggle-fill-bots"
+                    type="checkbox"
+                    checked={Boolean(pub.settings.fillWithBots)}
+                    onChange={(e) =>
+                      void act({
+                        type: 'updateSettings',
+                        settings: { fillWithBots: e.target.checked },
+                      })
+                    }
+                  />
+                  <span>Fill to 6 with Quick, Draw! Bots (+{6 - humanSeats.length})</span>
+                </label>
+              )}
+
+              {botsActive ? (
+                <p style={{ fontSize: '0.86rem', color: 'var(--ink-soft)', margin: '2px 0' }}>
+                  6-player Quick, Draw! Loop: clues locked to Quick, Draw! &amp; combos.
                 </p>
+              ) : (
+                occupyingSeats.length === 2 && (
+                  <p style={{ fontSize: '0.88rem', color: 'var(--ink-soft)', margin: '2px 0' }}>
+                    2-player Pass & Twist: 2 chains × 6 alternating draw & guess turns.
+                  </p>
+                )
               )}
 
               {canControl && (
@@ -403,7 +458,7 @@ export const TvView: React.FC<{
                     id="btn-start-game"
                     type="button"
                     className="btn btn--green btn--lg"
-                    disabled={occupyingSeats.length < 2}
+                    disabled={humanSeats.length < 2}
                     onClick={() => void act({ type: 'start' })}
                   >
                     Start Game
@@ -442,12 +497,13 @@ export const TvView: React.FC<{
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: '1.25rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {seat.nickname}
+                        {seat.isBot && <span className="pill pill--blue" style={{ marginLeft: 8, fontSize: '0.68rem' }}>BOT</span>}
                       </div>
-                      <div style={{ fontSize: '0.9rem', fontWeight: 700, color: seat.ready ? 'var(--green-dark)' : 'var(--ink-muted)' }}>
-                        {!seat.connected ? 'Reconnecting...' : seat.ready ? 'Ready!' : 'Joined'}
+                      <div style={{ fontSize: '0.9rem', fontWeight: 700, color: seat.isBot || seat.ready ? 'var(--green-dark)' : 'var(--ink-muted)' }}>
+                        {seat.isBot ? 'Quick, Draw! AI' : !seat.connected ? 'Reconnecting...' : seat.ready ? 'Ready!' : 'Joined'}
                       </div>
                     </div>
-                    {canControl && (
+                    {canControl && !seat.isBot && (
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                         {!seat.connected && (
                           <button
@@ -563,17 +619,24 @@ export const TvView: React.FC<{
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontFamily: 'var(--font-display)', fontSize: '1.25rem', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {seat.nickname}
+                      {seat.isBot && <span className="pill pill--blue" style={{ marginLeft: 6, fontSize: '0.65rem' }}>BOT</span>}
                     </div>
                     <div style={{ fontWeight: 800, color: seat.submittedCurrentStep ? 'var(--green-dark)' : !seat.connected ? 'var(--red-dark)' : 'var(--ink-muted)' }}>
                       {!seat.connected
                         ? 'Disconnected'
                         : seat.submittedCurrentStep
                           ? 'Locked in!'
-                          : pub.phase === 'CHOOSE'
-                            ? 'Picking...'
-                            : pub.phase === 'DRAW'
-                              ? 'Sketching...'
-                              : 'Guessing...'}
+                          : seat.isBot
+                            ? pub.phase === 'CHOOSE'
+                              ? 'Picking clue...'
+                              : pub.phase === 'DRAW'
+                                ? 'Fetching sketch...'
+                                : 'Analyzing sketch...'
+                            : pub.phase === 'CHOOSE'
+                              ? 'Picking...'
+                              : pub.phase === 'DRAW'
+                                ? 'Sketching...'
+                                : 'Guessing...'}
                     </div>
                     {canControl && !seat.connected && (
                       <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
@@ -976,18 +1039,34 @@ export const TvView: React.FC<{
                 <select
                   id="tv-pack"
                   className="input"
-                  value={pub.settings.promptPack}
+                  disabled={botsActive}
+                  value={botsActive ? 'quickdraw' : pub.settings.promptPack}
                   onChange={(e) => void act({ type: 'updateSettings', settings: { promptPack: e.target.value as PromptPackId } })}
                 >
                   {PACK_OPTIONS.map((p) => (
                     <option key={p.id} value={p.id}>{p.label}</option>
                   ))}
                 </select>
+                {botsActive && (
+                  <p style={{ margin: '4px 0 0', fontSize: '0.8rem', color: 'var(--ink-muted)' }}>
+                    Locked to Quick, Draw! &amp; Combos while bots are enabled.
+                  </p>
+                )}
               </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, cursor: 'pointer' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, cursor: canUseBots ? 'pointer' : 'not-allowed', opacity: canUseBots ? 1 : 0.6 }}>
                 <input
                   type="checkbox"
-                  checked={pub.settings.allowCustomStarters}
+                  disabled={!canUseBots && !pub.settings.fillWithBots}
+                  checked={Boolean(pub.settings.fillWithBots)}
+                  onChange={(e) => void act({ type: 'updateSettings', settings: { fillWithBots: e.target.checked } })}
+                />
+                Fill to 6 players with Quick, Draw! Bots (2–4 players)
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, cursor: botsActive ? 'not-allowed' : 'pointer', opacity: botsActive ? 0.55 : 1 }}>
+                <input
+                  type="checkbox"
+                  disabled={botsActive}
+                  checked={botsActive ? false : pub.settings.allowCustomStarters}
                   onChange={(e) => void act({ type: 'updateSettings', settings: { allowCustomStarters: e.target.checked } })}
                 />
                 Allow players to write custom starter phrases
