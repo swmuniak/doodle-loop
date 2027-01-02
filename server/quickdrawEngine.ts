@@ -6,6 +6,7 @@ import sharp from 'sharp';
 import { planSceneComposition, type SceneLayout, type SceneBox } from './sceneComposition.js';
 import { recognizeScene } from './sceneRecognition.js';
 import { recognizeColorScene } from './colorRecognition.js';
+import { drawingCategories, buildSpatialArtwork, type ArtShape } from './spatialArtwork.js';
 import { iconForCategory, unknownPromptIcon } from './botIcons.js';
 import { warmupClip, clipHealth, shouldTryClip, recognizeWithClip } from './clipRecognition.js';
 import { ARTBOARD_HEIGHT, ARTBOARD_WIDTH } from '../shared/constants.js';
@@ -13,7 +14,6 @@ import {
   BORING_QUICKDRAW_CATEGORIES,
   formatQuickDrawLabel,
   FUN_QUICKDRAW_CATEGORIES,
-  matchQuickDrawCategories,
 } from '../shared/quickdrawCatalog.js';
 
 export type QuickDrawStroke = [number[], number[]];
@@ -184,7 +184,8 @@ function sampleQuadraticBezier(
 export function renderQuickDrawPngBuffer(
   sketches: QuickDrawDrawing[],
   rng: () => number = Math.random,
-  layout?: SceneLayout | null
+  layout?: SceneLayout | null,
+  artwork?: ArtShape[]
 ): Buffer {
   const w = ARTBOARD_WIDTH;
   const h = ARTBOARD_HEIGHT;
@@ -234,7 +235,48 @@ export function renderQuickDrawPngBuffer(
     }
   };
 
-  const list = sketches.slice(0, 3);
+  // Authored filled layers are painted in order; overwrite fill (including
+  // white) occludes background strokes, then antialiased outlining.
+  if(artwork){
+    for(const shape of artwork){
+      const points=shape.points.map(([x,y])=>[x*w/100,y*h/75] as [number,number]);
+      if(shape.fill&&points.length>=3){
+        const rgb=hexToRgb(shape.fill);
+        const minY=Math.max(0,Math.floor(Math.min(...points.map(p=>p[1]))));
+        const maxY=Math.min(h-1,Math.ceil(Math.max(...points.map(p=>p[1]))));
+        for(let y=minY;y<=maxY;y++){
+          const cuts:number[]=[];
+          for(let j=0;j<points.length;j++){
+            const a=points[j],b=points[(j+1)%points.length];
+            if((a[1]>y+.5)!==(b[1]>y+.5))cuts.push(a[0]+(y+.5-a[1])*(b[0]-a[0])/(b[1]-a[1]));
+          }
+          cuts.sort((a,b)=>a-b);
+          for(let i=0;i+1<cuts.length;i+=2)for(let x=Math.max(0,Math.ceil(cuts[i]));x<=Math.min(w-1,Math.floor(cuts[i+1]));x++){
+            const off=(y*w+x)*3;pixels[off]=rgb[0];pixels[off+1]=rgb[1];pixels[off+2]=rgb[2];
+          }
+        }
+      }
+      if(shape.stroke){
+        const rgb=hexToRgb(shape.stroke);
+        // Unlike unfilled bank line layers, a colored foreground stroke can
+        // cover a darker under-layer (e.g. the gold tube over its dark outline).
+        for(let i=0;i+1<points.length;i++){
+          const [x1,y1]=points[i],[x2,y2]=points[i+1];
+          const r=shape.width*w/200,steps=Math.max(1,Math.ceil(Math.hypot(x2-x1,y2-y1)/Math.max(.75,r*.35)));
+          for(let j=0;j<=steps;j++){
+            const cx=x1+(x2-x1)*j/steps,cy=y1+(y2-y1)*j/steps;
+            for(let y=Math.max(0,Math.floor(cy-r-1));y<=Math.min(h-1,Math.ceil(cy+r+1));y++)
+              for(let x=Math.max(0,Math.floor(cx-r-1));x<=Math.min(w-1,Math.ceil(cx+r+1));x++){
+                const alpha=Math.max(0,Math.min(1,(r+.5-Math.hypot(x-cx,y-cy))));
+                const off=(y*w+x)*3;
+                for(let c=0;c<3;c++)pixels[off+c]=Math.round(rgb[c]*alpha+pixels[off+c]*(1-alpha));
+              }
+          }
+        }
+      }
+    }
+  }
+  const list = artwork?[]:sketches.slice(0, 3);
   const count = list.length;
 
   let boxes: SceneBox[];
@@ -677,10 +719,13 @@ export function generateBotDrawingSyncFromBank(
   promptText: string,
   rng: () => number = Math.random
 ): { png: Buffer; categories: string[] } {
-  const categories = matchQuickDrawCategories(promptText, 3);
+  const categories = drawingCategories(promptText);
   // An honest visual shrug is preferable to a confidently unrelated random object.
   if (!categories.length) return { png: renderQuickDrawPngBuffer([unknownPromptIcon()],rng), categories:[] };
-  const sketches = categories.map(cat => iconForCategory(cat) ?? pickBundledQuickDrawSketch(cat,rng));
+  const getSketch=(cat:string)=>iconForCategory(cat) ?? pickBundledQuickDrawSketch(cat,rng);
+  const artwork=buildSpatialArtwork(promptText,categories,getSketch);
+  if(artwork)return {png:renderQuickDrawPngBuffer([],rng,undefined,artwork),categories};
+  const sketches = categories.map(getSketch);
   const png = renderQuickDrawPngBuffer(sketches, rng, planSceneComposition(promptText, categories));
   return { png, categories };
 }

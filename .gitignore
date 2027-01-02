@@ -11,3 +11,6 @@ test-results/
 
 /assets/clip/vision_model_quantized.onnx
 /assets/clip/vision_model_quantized.onnx.tmp
+
+# Local, synthetic spatial-composition preview renders
+/artifacts/spatial-preview/
