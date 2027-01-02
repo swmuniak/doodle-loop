@@ -79,3 +79,16 @@ The optional model is consulted only on clearly colored/dense drawings, never a 
 Eight independent generated color fixtures (run `npx esbuild scripts/benchmark-clip-recognition.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/benchmark-clip-recognition.mjs` then `node dist/benchmark-clip-recognition.mjs`): contour baseline 4/10 expected labels, hybrid 5/10 (fish fix), seven no loss of expected labels; guitar wrong changed from hockey puck to violin. Warm RSS 379 MB, final 445 MB, per-image hybrid total 131–425 ms in one local run. This is not a broad-accuracy or Cloud Run load guarantee.
 
 An experimental additional thin-art fallback for incumbent scores under 0.40 was tested on the 128-vector independent-from-bank sample (paired same-image inference). It changed ten guesses, recovering three and losing three expected labels: exact 73→73, recall 77→77, outcomes containing an unrelated label 55→55, zero abstentions. It added unnecessary risk and is NOT included in the shipped gate. After the cumulative 256-image benchmark RSS reached 523 MB (not a production load estimate), reinforcing the 1 GiB minimum recommendation.
+
+### Layered local scene compositor
+
+Certain relations now use original reusable procedural artwork, rather than independently fitting arbitrary bank sketches into adjacent boxes. The synchronous local renderer supports filled layers and deliberate occlusion: a striped hot-air balloon and suspended basket (basket front overlays the occupant); trampoline with raised subject and bounce marks; supported profile animals with mouth/hand anchors for saxophone, trumpet and tuba; aquatic profiles with snorkel attached at the mouth; and explicit campfire containment in an open tent. Neutral conjunctions retain separated objects. Trampoline and tuba are drawing-only vocabulary, not classifier labels; aliases preserve the whole object rather than accidentally dropping it. Other subjects can use bank strokes as occupants/jumpers or fall back to existing composition; unsupported poses and objects are not inferred. No new service, model, player data or dependency is used. This is a bounded authored scene library, not general image generation. The existing guessing and paid-call controls are untouched.
+
+Render an independent synthetic preview with:
+```sh
+npx esbuild scripts/preview-spatial-art.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/preview-spatial-art.mjs
+node dist/preview-spatial-art.mjs
+npx esbuild scripts/preview-spatial-comparison.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/spatial-compare.mjs
+node dist/spatial-compare.mjs
+```
+The script generates a contact sheet and individual PNGs under ignored artifacts; it performs no external calls. Tests exercise explicit and neutral relations, alias preservation, unsupported vocabulary, bounded geometry, deterministic synchronization with deadline recovery, and byte-identical incumbent single/pair paths. New scenes rely on Flash-Lite's previously better semantic recognition when configured; no paid recognition benchmark was run on this artwork.
