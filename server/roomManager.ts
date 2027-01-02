@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import {
   BOT_PERSONAS,
+  DRAW_UPLOAD_GRACE_MS,
   GALLERY_TTL_MS,
   INTERSTITIAL_MS,
   MAX_CUSTOM_PROMPT_LENGTH,
@@ -442,6 +443,10 @@ export class RoomManager {
     }
   }
 
+  private sealingDeadline(room: InternalRoom): number {
+    return (room.deadlineAt ?? Infinity) + (room.phase === 'DRAW' ? DRAW_UPLOAD_GRACE_MS : 0);
+  }
+
   private runDeadlineWatchdog(): void {
     const now = Date.now();
     for (const room of this.roomCache.values()) {
@@ -451,7 +456,7 @@ export class RoomManager {
           room.phase === 'CHOOSE' ||
           room.phase === 'DRAW' ||
           room.phase === 'GUESS') &&
-        now >= room.deadlineAt + 250
+        now >= this.sealingDeadline(room) + 250
       ) {
         void this.handleDeadlineTick(
           room.roomId,
@@ -577,7 +582,7 @@ export class RoomManager {
         room.phase === 'GUESS') &&
       room.deadlineAt !== null
     ) {
-      const delay = Math.max(0, room.deadlineAt - Date.now());
+      const delay = Math.max(0, this.sealingDeadline(room) - Date.now());
       const expectedRev = room.revision;
       const expectedRound = room.roundId;
       const expectedStep = room.step;
@@ -622,7 +627,7 @@ export class RoomManager {
         ) {
           return;
         }
-        if (room.deadlineAt === null || Date.now() + 5 < room.deadlineAt) {
+        if (room.deadlineAt === null || Date.now() + 5 < this.sealingDeadline(room)) {
           this.syncTimers(room);
           return;
         }
@@ -696,7 +701,7 @@ export class RoomManager {
     if (
       !room.paused &&
       room.deadlineAt !== null &&
-      Date.now() >= room.deadlineAt &&
+      Date.now() >= this.sealingDeadline(room) &&
       (room.phase === 'INTERSTITIAL' || room.phase === 'CHOOSE' || room.phase === 'DRAW' || room.phase === 'GUESS')
     ) {
       if (room.phase === 'INTERSTITIAL') {
