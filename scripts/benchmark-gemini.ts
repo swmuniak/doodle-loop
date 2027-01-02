@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
-import { GEMINI_MODELS,createGeminiTransport,type GeminiUsage } from '../server/geminiTransport.js';
+import { GEMINI_MODELS,createGeminiTransport,type GeminiUsage,type GeminiDiagnostic } from '../server/geminiTransport.js';
 import { GEMINI_DRAW_SYSTEM,renderGeminiDrawing } from '../server/geminiDrawing.js';
 import { GEMINI_GUESS_SYSTEM } from '../server/geminiBots.js';
 import { mockDoodles } from '../tests/fixtures/geminiDoodles.js';
@@ -26,8 +26,9 @@ fs.mkdirSync(out,{recursive:true});
 const rows:unknown[]=[];
 for(const model of GEMINI_MODELS){
   let usage:GeminiUsage|undefined;
+  let diagnostic:GeminiDiagnostic|undefined;
   const transport=createGeminiTransport({project:'pit-crew-vibemas-2026',model},{
-    ...(piped?{getAccessToken:async()=>piped}:{}),onUsage:u=>{usage=u}
+    ...(piped?{getAccessToken:async()=>piped}:{}),onUsage:u=>{usage=u},onDiagnostic:d=>{diagnostic=d}
   });
   const prices=model==='gemini-3.5-flash-lite'?[.30,2.50]:[1.50,7.50];
   for(const fixture of fixtures){
@@ -36,7 +37,7 @@ for(const model of GEMINI_MODELS){
     fs.writeFileSync(path.join(out,fixture.id+'-source.png'),synthetic);
     const input=await sharp(synthetic).resize(512,384).png().toBuffer();
     for(const kind of ['guess','draw'] as const){
-      usage=undefined;const start=Date.now();
+      usage=undefined;diagnostic=undefined;const start=Date.now();
       const answer=await transport.generate(kind==='guess'?GEMINI_GUESS_SYSTEM:GEMINI_DRAW_SYSTEM,
         kind==='guess'?[{inlineData:{mimeType:'image/png',data:input.toString('base64')}}]:[{text:fixture.clue}],kind);
       const ms=Date.now()-start;
@@ -46,7 +47,7 @@ for(const model of GEMINI_MODELS){
       const u=usage as GeminiUsage|undefined;
       const cost=u?(u.inputTokens*prices[0]+(u.outputTokens+u.thinkingTokens)*prices[1])/1e6:null;
       const row={model,fixture:fixture.id,kind,expected:fixture.clue,ok:kind==='guess'?!!answer:!!png,
-        guess:kind==='guess'?answer:undefined,drawing:fname,ms,usage:u??null,estimatedStandardUsd:cost};
+        guess:kind==='guess'?answer:undefined,drawing:fname,ms,usage:u??null,estimatedStandardUsd:cost, diagnostic: diagnostic??null, renderDiagnostic:kind==='draw'&&answer?(png?'ok':'renderer_rejected'):null};
       rows.push(row);console.log(JSON.stringify(row));
     }
   }

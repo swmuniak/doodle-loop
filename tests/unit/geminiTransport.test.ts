@@ -21,6 +21,34 @@ describe('bounded Vertex Gemini transport', () => {
     expect(getGeminiConfig({ DOODLE_GEMINI_ENABLED: '1', DOODLE_GEMINI_MODEL: 'gemini-neon' })).toBeNull();
     expect(getGeminiConfig({ DOODLE_GEMINI_ENABLED: '1', DOODLE_GEMINI_PROJECT: 'other' })).toBeNull();
   });
+  it('allows guess and experimental draw switches separately; legacy enable means guessing only', () => {
+    expect(getGeminiConfig({DOODLE_GEMINI_ENABLED:'1'},'draw')).toBeNull();
+    expect(getGeminiConfig({DOODLE_GEMINI_GUESS_ENABLED:'1'},'guess')).toEqual(config);
+    expect(getGeminiConfig({DOODLE_GEMINI_GUESS_ENABLED:'1'},'draw')).toBeNull();
+    expect(getGeminiConfig({DOODLE_GEMINI_DRAW_ENABLED:'1'},'guess')).toBeNull();
+    expect(getGeminiConfig({DOODLE_GEMINI_DRAW_ENABLED:'1',DOODLE_GEMINI_DRAW_MODEL:'gemini-helium'},'draw')).toEqual({project,model:'gemini-helium'});
+    expect(getGeminiConfig({DOODLE_GEMINI_ENABLED:'0',DOODLE_GEMINI_DRAW_ENABLED:'1'},'draw')).toBeNull();
+    expect(getGeminiConfig({DOODLE_GEMINI_ENABLED:'1',DOODLE_GEMINI_GUESS_ENABLED:'0'},'guess')).toBeNull();
+  });
+  it('emits exactly one sanitized diagnostic for accepted and rejected requests', async () => {
+    const onDiagnostic=vi.fn();
+    for(const [value,status,expected] of [
+      [output(),200,{code:'ok'}],
+      [{error:{message:'SECRET MESSAGE'}},403,{code:'http_error',status:403}],
+      [{candidates:[{finishReason:'MAX_TOKENS'}]},200,{code:'finish_reason',reason:'MAX_TOKENS'}],
+      [{candidates:[{finishReason:'SECRET MESSAGE'}]},200,{code:'finish_reason',reason:'OTHER'}],
+      [{promptFeedback:{blockReason:'SAFETY'}},200,{code:'blocked'}],
+      [{},200,{code:'invalid_response'}],
+    ] as const) {
+      onDiagnostic.mockClear();
+      const t=createGeminiTransport(config,{getAccessToken:async()=>'fake',fetch:async()=>makeResponse(value,status),onDiagnostic});
+      await t.generate('Guess',[image],'guess');
+      expect(onDiagnostic).toHaveBeenCalledExactlyOnceWith(expected);
+    }
+    const t=createGeminiTransport(config,{getAccessToken:async()=>null,onDiagnostic});
+    onDiagnostic.mockClear(); await t.generate('Guess',[image],'guess');
+    expect(onDiagnostic).toHaveBeenCalledExactlyOnceWith({code:'auth_error'});
+  });
   it('sends one stateless authenticated global request and excludes thoughts', async () => {
     const { mock, auth, transport } = fixture();
     expect(await transport.generate('Guess', [image], 'guess')).toBe('Penguin with umbrella');
@@ -37,7 +65,7 @@ describe('bounded Vertex Gemini transport', () => {
       const mock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => makeResponse(reply));
       const transport = createGeminiTransport({ project, model }, { fetch: mock, getAccessToken: async () => 'fake' });
       expect(await transport.generate('Draw', [{ text: 'A penguin' }], 'draw')).toBe('{}');
-      expect(JSON.parse(String(mock.mock.calls[0][1]?.body)).generationConfig).toEqual({ candidateCount: 1, maxOutputTokens: 1200, thinkingConfig: { thinkingLevel: 'LOW', includeThoughts: false }, responseMimeType: 'application/json' });
+      expect(JSON.parse(String(mock.mock.calls[0][1]?.body)).generationConfig).toEqual({ candidateCount: 1, maxOutputTokens: 1800, thinkingConfig: { thinkingLevel: 'LOW', includeThoughts: false }, responseMimeType: 'application/json' });
       await transport.generate('Guess', [image], 'guess');
       expect(JSON.parse(String(mock.mock.calls[1][1]?.body)).generationConfig.thinkingConfig.thinkingLevel).toBe(model === 'gemini-4-hydrogen' ? 'LOW' : 'MINIMAL');
     }
