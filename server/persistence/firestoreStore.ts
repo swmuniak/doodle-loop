@@ -1,3 +1,4 @@
+import { reserveGeminiBudget, type GeminiReservation } from '../geminiBudget.js';
 import { initializeApp, getApps, applicationDefault } from 'firebase-admin/app';
 import { initializeFirestore, type Firestore } from 'firebase-admin/firestore';
 import { FIRESTORE_CHUNK_BYTES } from '../../shared/constants.js';
@@ -46,6 +47,25 @@ export class FirestoreStore implements PersistenceStore {
           });
     // Use HTTP/1.1 REST transport to avoid Cloud Run gRPC HTTP/2 channel stalls
     this.db = initializeFirestore(app, { preferRest: true }, config.firestoreDatabaseId);
+  }
+
+  async reserveGeminiCall(reservation: GeminiReservation): Promise<boolean> {
+    // Dedicated server-only documents. Round counter spans midnight; daily
+    // counter spans rooms/revisions/instances. Never store clue or image content.
+    const day = this.db.collection('geminiBotBudgetDays').doc(reservation.day);
+    const round = this.db.collection('geminiBotBudgetRounds').doc(reservation.roundKey);
+    try {
+      return await withTimeout(this.db.runTransaction(async tx => {
+        const [d, r] = await Promise.all([tx.get(day), tx.get(round)]);
+        const next = reserveGeminiBudget(reservation,
+          d.exists ? {used:d.data()?.used} : undefined,
+          r.exists ? {tasks:r.data()?.tasks} : undefined);
+        if (!next) return false;
+        tx.set(day,{...next.day, day:reservation.day, updatedAt:Date.now()});
+        tx.set(round,{...next.round, updatedAt:Date.now()});
+        return true;
+      }), FIRESTORE_WRITE_TIMEOUT_MS,'reserveGeminiCall');
+    } catch { return false; } // Ambiguous writes consume budget; never call on uncertainty.
   }
 
   private roomDoc(roomId: string) {

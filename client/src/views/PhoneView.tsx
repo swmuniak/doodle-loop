@@ -680,6 +680,7 @@ export const PhoneView: React.FC<{
             </div>
           )}
 
+          <p style={{fontSize:"0.85rem",color:"var(--ink-soft)"}}>When AI bots are enabled, assigned drawings or clues may be processed by Google Gemini. Please avoid private or identifying information.</p>
           <button id="btn-submit-join" type="submit" className="btn btn--primary btn--lg" disabled={joining}>
             {joining ? 'Joining...' : 'Join Game'}
           </button>
@@ -755,10 +756,11 @@ export const PhoneView: React.FC<{
               const bots = active.filter((s) => s.isBot).length;
               const humans = active.length - bots;
               return bots > 0
-                ? `${humans} humans + ${bots} Quick, Draw! bots (${active.length} total). Watch the TV screen to begin!`
+                ? `${humans} humans + ${bots} ${pub.aiBotProvider === "gemini" ? "AI" : "Quick, Draw!"} bots (${active.length} total). Watch the TV screen to begin!`
                 : `${pub.activePlayerCount} / 8 players in the room. Watch the TV screen to begin!`;
             })()}
           </p>
+          {pub.aiBotProvider === 'gemini' && pub.settings.fillWithBots && <p style={{fontSize:"0.85rem",color:"var(--ink-soft)"}}>AI bot assignments may be processed by Google Gemini. Avoid identifying information; ask the host to turn off bots if you prefer.</p>}
           <button
             type="button"
             className={`btn btn--lg ${mySeat.ready ? 'btn--green' : 'btn--yellow'}`}
