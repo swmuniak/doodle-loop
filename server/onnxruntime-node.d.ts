@@ -13,6 +13,9 @@ declare module 'onnxruntime-node' {
   export interface InferenceSessionOptions {
     executionProviders?: string[];
     graphOptimizationLevel?: 'disabled' | 'basic' | 'extended' | 'all';
+    intraOpNumThreads?: number;
+    interOpNumThreads?: number;
+    executionMode?: 'sequential' | 'parallel';
   }
 
   export class InferenceSession {

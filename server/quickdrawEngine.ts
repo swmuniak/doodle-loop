@@ -3,6 +3,8 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import ort, { type InferenceSession, type Tensor } from 'onnxruntime-node';
 import sharp from 'sharp';
+import { planSceneComposition, type SceneLayout, type SceneBox } from './sceneComposition.js';
+import { recognizeScene } from './sceneRecognition.js';
 import { ARTBOARD_HEIGHT, ARTBOARD_WIDTH } from '../shared/constants.js';
 import {
   BORING_QUICKDRAW_CATEGORIES,
@@ -61,7 +63,6 @@ let labelsCache: string[] | null = null;
 let bankCache: Record<string, QuickDrawDrawing[]> | null = null;
 let sessionCache: InferenceSession | null = null;
 let sessionPromise: Promise<InferenceSession | null> | null = null;
-const contentLengthCache = new Map<string, number>();
 
 function ensureLabelsAndBank(): { labels: string[]; bank: Record<string, QuickDrawDrawing[]> } {
   if (!labelsCache) {
@@ -80,6 +81,9 @@ async function getSession(): Promise<InferenceSession | null> {
     sessionPromise = ort.InferenceSession.create(MODEL_PATH, {
       executionProviders: ['cpu'],
       graphOptimizationLevel: 'all',
+      intraOpNumThreads: 2,
+      interOpNumThreads: 1,
+      executionMode: 'sequential',
     })
       .then((sess) => {
         sessionCache = sess;
@@ -104,10 +108,12 @@ export function warmupQuickDrawEngine(): void {
   void getSession();
 }
 
-export function getQuickDrawEngineHealth(): { modelLoaded: boolean; bankCategories: number } {
+export function getQuickDrawEngineHealth(): { modelLoaded: boolean; bankCategories: number; bankSketches: number; recognitionMode: 'legacy' | 'scene' } {
   return {
     modelLoaded: Boolean(sessionCache),
     bankCategories: bankCache ? Object.keys(bankCache).length : 0,
+    bankSketches: bankCache ? Object.values(bankCache).reduce((sum,drawings)=>sum+drawings.length,0) : 0,
+    recognitionMode: process.env.DOODLE_LEGACY_RECOGNITION === '1' ? 'legacy' : 'scene',
   };
 }
 
@@ -172,7 +178,8 @@ function sampleQuadraticBezier(
 
 export function renderQuickDrawPngBuffer(
   sketches: QuickDrawDrawing[],
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  layout?: SceneLayout | null
 ): Buffer {
   const w = ARTBOARD_WIDTH;
   const h = ARTBOARD_HEIGHT;
@@ -225,7 +232,7 @@ export function renderQuickDrawPngBuffer(
   const list = sketches.slice(0, 3);
   const count = list.length;
 
-  let boxes: Array<{ x: number; y: number; w: number; h: number; sw: number }>;
+  let boxes: SceneBox[];
   if (count === 1) {
     boxes = [{ x: 112, y: 84, w: 800, h: 600, sw: 10.5 }];
   } else if (count === 2) {
@@ -242,7 +249,9 @@ export function renderQuickDrawPngBuffer(
     ];
   }
 
-  // Pick distinct colors per side-by-side drawing (first is always crisp sketchbook navy ink)
+  if (layout?.boxes.length === count) boxes = layout.boxes;
+
+  // Pick distinct colors per scene element (first is always crisp sketchbook navy ink)
   const altColors = MARKER_INK_PALETTE.slice(1);
   const colorChoices: string[] = ['#17283A'];
   if (count > 1) {
@@ -252,7 +261,8 @@ export function renderQuickDrawPngBuffer(
     }
   }
 
-  for (let idx = 0; idx < count; idx++) {
+  const order = layout?.boxes.length === count ? layout.paintOrder : list.map((_,i)=>i);
+  for (const idx of order) {
     const drawing = list[idx];
     const box = boxes[idx];
     const rgb = hexToRgb(colorChoices[idx] ?? '#17283A');
@@ -262,8 +272,9 @@ export function renderQuickDrawPngBuffer(
     const spanW = Math.max(1, b.w);
     const spanH = Math.max(1, b.h);
     const scale = Math.min((box.w - pad * 2) / spanW, (box.h - pad * 2) / spanH);
-    const offX = box.x + (box.w - spanW * scale) / 2 - b.minX * scale;
-    const offY = box.y + (box.h - spanH * scale) / 2 - b.minY * scale;
+    const freeX = box.w - spanW * scale, freeY = box.h - spanH * scale;
+    const offX = box.x + (box.halign === 'left' ? pad : box.halign === 'right' ? freeX-pad : freeX/2) - b.minX * scale;
+    const offY = box.y + (box.valign === 'top' ? pad : box.valign === 'bottom' ? freeY-pad : freeY/2) - b.minY * scale;
 
     for (const stroke of drawing) {
       const xs = stroke[0];
@@ -470,7 +481,7 @@ async function inkCropToTensor(ink: Uint8Array, box: InkBox): Promise<Tensor> {
 
 function softmaxAndRankNonBoring(
   logits: Float32Array,
-  labels: string[]
+  labels: string[], includeBoring = false
 ): Array<{ label: string; prob: number; idx: number }> {
   let maxLogit = -Infinity;
   for (let i = 0; i < logits.length; i++) {
@@ -486,7 +497,7 @@ function softmaxAndRankNonBoring(
   const ranked: Array<{ label: string; prob: number; idx: number }> = [];
   for (let i = 0; i < logits.length; i++) {
     const label = labels[i];
-    if (!label || BORING_QUICKDRAW_CATEGORIES.has(label)) continue;
+    if (!label || (!includeBoring && BORING_QUICKDRAW_CATEGORIES.has(label))) continue;
     ranked.push({ label, prob: probs[i] / sum, idx: i });
   }
   ranked.sort((a, b) => b.prob - a.prob);
@@ -504,12 +515,12 @@ async function runModelOnCrop(
   sess: InferenceSession,
   labels: string[],
   ink: Uint8Array,
-  box: InkBox
+  box: InkBox, includeBoring = false
 ): Promise<Array<{ label: string; prob: number; idx: number }>> {
   const tensor = await inkCropToTensor(ink, box);
   const out = await sess.run({ [sess.inputNames[0]]: tensor });
   const logits = out[sess.outputNames[0]].data as Float32Array;
-  return softmaxAndRankNonBoring(logits, labels);
+  return softmaxAndRankNonBoring(logits, labels, includeBoring);
 }
 
 function randomFunCategory(rng: () => number = Math.random): string {
@@ -523,6 +534,8 @@ export async function classifyDrawingBuffer(
   const { labels } = ensureLabelsAndBank();
   const sess = await getSession();
   if (!sess) {
+    if (process.env.DOODLE_LEGACY_RECOGNITION !== '1')
+      return { text: 'An unclear doodle', categories: [], confidence: 0, isCombo: false };
     const fallback = randomFunCategory(rng);
     return { text: formatQuickDrawLabel(fallback), categories: [fallback], confidence: 0, isCombo: false };
   }
@@ -552,11 +565,31 @@ export async function classifyDrawingBuffer(
 
   const fullBox = measureInkBox(ink, 0, WORK_W - 1);
   if (fullBox.inkPixels < 12) {
+    if (process.env.DOODLE_LEGACY_RECOGNITION !== '1')
+      return { text: 'An unclear doodle', categories: [], confidence: 0, isCombo: false };
     const fallback = randomFunCategory(rng);
     return { text: formatQuickDrawLabel(fallback), categories: [fallback], confidence: 0, isCombo: false };
   }
 
-  const fullRanked = await runModelOnCrop(sess, labels, ink, fullBox);
+  const legacy = process.env.DOODLE_LEGACY_RECOGNITION === '1';
+  const fullRanked = await runModelOnCrop(sess, labels, ink, fullBox, !legacy);
+  if (process.env.DOODLE_LEGACY_RECOGNITION !== '1') {
+    const result = await recognizeScene(
+      ink, WORK_W, WORK_H, fullBox, fullRanked,
+      (box) => runModelOnCrop(sess, labels, ink, box, true),
+      { formatLabel: formatQuickDrawLabel, acceptLabel: (label) => !BORING_QUICKDRAW_CATEGORIES.has(label), maxModelCalls: 8, budgetMs: 1200 }
+    );
+    if (result) return result;
+    // A telephone-game bot should still make a tentative, evidence-based
+    // guess when it has a plausible label. Never invent a random category
+    // or imply certainty; the next artist can still interpret the word.
+    const tentative = fullRanked.find((item) => !BORING_QUICKDRAW_CATEGORIES.has(item.label));
+    if (tentative && tentative.prob >= 0.10) {
+      return { text: 'Maybe ' + formatQuickDrawLabel(tentative.label).toLowerCase(),
+        categories: [tentative.label], confidence: tentative.prob, isCombo: false };
+    }
+    return { text: 'An unclear doodle', categories: [], confidence: 0, isCombo: false };
+  }
   const topFull = fullRanked[0];
 
   const split = detectTwoObjectSplit(ink, fullBox);
@@ -597,153 +630,7 @@ export async function classifyDrawingBuffer(
   };
 }
 
-// --- Live Random Byte-Range Fetch + Curated Fallback Bank ---
-
-async function scoreDrawingForCategory(
-  drawing: QuickDrawDrawing,
-  targetIdx: number
-): Promise<number> {
-  const sess = await getSession();
-  if (!sess) return 0.5;
-  const w = 128;
-  const h = 128;
-  const pad = 12;
-  const b = bboxSpan(drawing);
-  const spanW = Math.max(1, b.w);
-  const spanH = Math.max(1, b.h);
-  const scale = Math.min((w - pad * 2) / spanW, (h - pad * 2) / spanH);
-  const offX = (w - spanW * scale) / 2 - b.minX * scale;
-  const offY = (h - spanH * scale) / 2 - b.minY * scale;
-
-  const buf = new Uint8Array(w * h);
-  const plotDisk = (cx: number, cy: number, r: number) => {
-    const r2 = r * r;
-    const minY = Math.max(0, Math.floor(cy - r));
-    const maxY = Math.min(h - 1, Math.ceil(cy + r));
-    const minX = Math.max(0, Math.floor(cx - r));
-    const maxX = Math.min(w - 1, Math.ceil(cx + r));
-    for (let y = minY; y <= maxY; y++) {
-      const dy = y - cy;
-      for (let x = minX; x <= maxX; x++) {
-        const dx = x - cx;
-        if (dx * dx + dy * dy <= r2) buf[y * w + x] = 255;
-      }
-    }
-  };
-  for (const stroke of drawing) {
-    const xs = stroke[0];
-    const ys = stroke[1];
-    if (!xs?.length) continue;
-    if (xs.length === 1) {
-      plotDisk(xs[0] * scale + offX, ys[0] * scale + offY, 2.2);
-      continue;
-    }
-    for (let i = 0; i + 1 < xs.length; i++) {
-      const x1 = xs[i] * scale + offX;
-      const y1 = ys[i] * scale + offY;
-      const x2 = xs[i + 1] * scale + offX;
-      const y2 = ys[i + 1] * scale + offY;
-      const dist = Math.hypot(x2 - x1, y2 - y1);
-      const steps = Math.max(1, Math.ceil(dist));
-      for (let s = 0; s <= steps; s++) {
-        const t = s / steps;
-        plotDisk(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, 2.2);
-      }
-    }
-  }
-
-  const { data: resized, info } = await sharp(Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength), {
-    raw: { width: w, height: h, channels: 1 },
-  })
-    .resize(28, 28, { kernel: 'lanczos3' })
-    .toColorspace('b-w')
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-
-  const chStride = info.channels || 1;
-  const data = new Float32Array(28 * 28);
-  for (let i = 0; i < 28 * 28; i++) data[i] = (resized[i * chStride] / 255 - 0.5) / 0.5;
-  const tensor = new ort.Tensor('float32', data, [1, 1, 28, 28]);
-  const out = await sess.run({ [sess.inputNames[0]]: tensor });
-  const logits = out[sess.outputNames[0]].data as Float32Array;
-  let maxLogit = -Infinity;
-  for (let i = 0; i < logits.length; i++) if (logits[i] > maxLogit) maxLogit = logits[i];
-  let sum = 0;
-  for (let i = 0; i < logits.length; i++) sum += Math.exp(logits[i] - maxLogit);
-  return Math.exp(logits[targetIdx] - maxLogit) / sum;
-}
-
-async function fetchRandomLiveSketch(
-  category: string,
-  rng: () => number
-): Promise<QuickDrawDrawing | null> {
-  if (process.env.DOODLE_OFFLINE_QUICKDRAW === '1') return null;
-  const url = `https://storage.googleapis.com/quickdraw_dataset/full/simplified/${encodeURIComponent(category)}.ndjson`;
-  try {
-    let totalBytes = contentLengthCache.get(category);
-    if (!totalBytes) {
-      const head = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(1200) });
-      if (!head.ok) return null;
-      const cl = Number(head.headers.get('content-length') ?? '0');
-      if (!Number.isFinite(cl) || cl <= 0) return null;
-      totalBytes = cl;
-      contentLengthCache.set(category, cl);
-    }
-
-    const chunkSize = 65536;
-    const maxOffset = Math.max(0, totalBytes - chunkSize);
-    const start = Math.floor(rng() * maxOffset);
-    const end = Math.min(totalBytes - 1, start + chunkSize - 1);
-
-    const res = await fetch(url, {
-      headers: { Range: `bytes=${start}-${end}` },
-      signal: AbortSignal.timeout(1500),
-    });
-    if (!res.ok) return null;
-    const text = await res.text();
-    const lines = text.split('\n');
-    // Drop first line (possibly partial when start > 0) and last line (possibly partial)
-    const slice = lines.slice(start > 0 ? 1 : 0, -1);
-
-    const good: QuickDrawDrawing[] = [];
-    for (const line of slice) {
-      if (!line.trim()) continue;
-      let obj: { recognized?: boolean; drawing?: unknown };
-      try {
-        obj = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!obj.recognized || !Array.isArray(obj.drawing)) continue;
-      const strokes = obj.drawing as QuickDrawDrawing;
-      const pts = strokes.reduce((s, st) => s + (st?.[0]?.length ?? 0), 0);
-      const b = bboxSpan(strokes);
-      if (strokes.length >= 3 && strokes.length <= 16 && pts >= 30 && pts <= 185 && Math.max(b.w, b.h) >= 130) {
-        good.push(strokes);
-        if (good.length >= 6) break;
-      }
-    }
-    if (good.length === 0) return null;
-
-    const { labels } = ensureLabelsAndBank();
-    const targetIdx = labels.indexOf(category);
-    if (targetIdx < 0 || !sessionCache) {
-      return good[Math.floor(rng() * good.length)];
-    }
-
-    // Score up to 3 candidates with our ONNX model so live picks are crisp & recognizable
-    const sample = good.slice(0, 3);
-    let best: { drawing: QuickDrawDrawing; prob: number } | null = null;
-    for (const d of sample) {
-      const prob = await scoreDrawingForCategory(d, targetIdx);
-      if (prob >= 0.2) return d;
-      if (!best || prob > best.prob) best = { drawing: d, prob };
-    }
-    return best?.drawing ?? null;
-  } catch {
-    return null;
-  }
-}
+// --- Offline curated sketch bank ---
 
 export function pickBundledQuickDrawSketch(
   category: string,
@@ -752,19 +639,23 @@ export function pickBundledQuickDrawSketch(
   const { bank } = ensureLabelsAndBank();
   const list = bank[category];
   if (list && list.length > 0) {
-    return list[Math.floor(rng() * list.length)];
+    // Four original locally model-ranked examples are retained at the
+    // front of each expanded category. Prefer them modestly while still
+    // giving the 30 new, diverse, source-recognized examples most draws.
+    const curated = list.length > 4 ? 4 : 0;
+    const total = list.length + curated * 2;
+    let pick = Math.max(0, Math.min(total - 1, Math.floor(rng() * total)));
+    if (pick < curated * 3) return list[Math.floor(pick / 3)];
+    pick -= curated * 3;
+    return list[curated + pick];
   }
-  const fallback = randomFunCategory(rng);
-  const fbList = bank[fallback] ?? Object.values(bank)[0];
-  return fbList[Math.floor(rng() * fbList.length)];
+  throw new Error('Quick Draw bank is missing category: ' + category);
 }
 
 export async function pickQuickDrawSketch(
   category: string,
   rng: () => number = Math.random
 ): Promise<QuickDrawDrawing> {
-  const live = await fetchRandomLiveSketch(category, rng);
-  if (live) return live;
   return pickBundledQuickDrawSketch(category, rng);
 }
 
@@ -775,7 +666,7 @@ export async function generateBotDrawingForText(
   const matched = matchQuickDrawCategories(promptText, 3);
   const categories = matched.length > 0 ? matched : [randomFunCategory(rng)];
   const sketches = await Promise.all(categories.map((cat) => pickQuickDrawSketch(cat, rng)));
-  const png = renderQuickDrawPngBuffer(sketches, rng);
+  const png = renderQuickDrawPngBuffer(sketches, rng, planSceneComposition(promptText, categories));
   return { png, categories };
 }
 
@@ -786,7 +677,7 @@ export function generateBotDrawingSyncFromBank(
   const matched = matchQuickDrawCategories(promptText, 3);
   const categories = matched.length > 0 ? matched : [randomFunCategory(rng)];
   const sketches = categories.map((cat) => pickBundledQuickDrawSketch(cat, rng));
-  const png = renderQuickDrawPngBuffer(sketches, rng);
+  const png = renderQuickDrawPngBuffer(sketches, rng, planSceneComposition(promptText, categories));
   return { png, categories };
 }
 

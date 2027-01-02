@@ -99,6 +99,8 @@ export function createAppServer(options: {
       firestoreDegraded: Boolean(meta?.degraded),
       quickdrawReady: qd.modelLoaded && qd.bankCategories >= 345,
       quickdrawBankCategories: qd.bankCategories,
+      quickdrawBankSketches: qd.bankSketches,
+      quickdrawRecognitionMode: qd.recognitionMode,
       serverNow: Date.now(),
     });
   });
