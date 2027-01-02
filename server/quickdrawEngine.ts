@@ -5,6 +5,9 @@ import ort, { type InferenceSession, type Tensor } from 'onnxruntime-node';
 import sharp from 'sharp';
 import { planSceneComposition, type SceneLayout, type SceneBox } from './sceneComposition.js';
 import { recognizeScene } from './sceneRecognition.js';
+import { recognizeColorScene } from './colorRecognition.js';
+import { iconForCategory, unknownPromptIcon } from './botIcons.js';
+import { warmupClip, clipHealth, shouldTryClip, recognizeWithClip } from './clipRecognition.js';
 import { ARTBOARD_HEIGHT, ARTBOARD_WIDTH } from '../shared/constants.js';
 import {
   BORING_QUICKDRAW_CATEGORIES,
@@ -100,7 +103,8 @@ async function getSession(): Promise<InferenceSession | null> {
 
 export function warmupQuickDrawEngine(): void {
   try {
-    ensureLabelsAndBank();
+    const {labels}=ensureLabelsAndBank();
+    warmupClip(labels);
   } catch (err) {
     console.warn('Quick, Draw! bank/labels not ready yet:', err);
     return;
@@ -108,8 +112,9 @@ export function warmupQuickDrawEngine(): void {
   void getSession();
 }
 
-export function getQuickDrawEngineHealth(): { modelLoaded: boolean; bankCategories: number; bankSketches: number; recognitionMode: 'legacy' | 'scene' } {
+export function getQuickDrawEngineHealth(): { modelLoaded: boolean; bankCategories: number; bankSketches: number; recognitionMode: 'legacy' | 'scene'; clipEnabled:boolean; clipReady:boolean; clipUnavailable:boolean } {
   return {
+    ...clipHealth(),
     modelLoaded: Boolean(sessionCache),
     bankCategories: bankCache ? Object.keys(bankCache).length : 0,
     bankSketches: bankCache ? Object.values(bankCache).reduce((sum,drawings)=>sum+drawings.length,0) : 0,
@@ -586,7 +591,11 @@ export async function classifyDrawingBuffer(
     // Games need a guess, even if the model has low confidence. Scene
     // evidence still decides whether to include multiple labels; otherwise
     // use the best plausible object without passing uncertainty to the next artist.
-    return result ?? fallbackGuessFromRanking(fullRanked, rng);
+    const previous = result ?? fallbackGuessFromRanking(fullRanked, rng);
+    const colored = process.env.DOODLE_COLOR_RECOGNITION === '0' ? previous : await recognizeColorScene(data, ink, WORK_W, WORK_H, fullBox, previous,
+      (mask, box) => runModelOnCrop(sess, labels, mask, box, true),
+      (label) => !BORING_QUICKDRAW_CATEGORIES.has(label), formatQuickDrawLabel) ?? previous;
+    return process.env.DOODLE_CLIP_ENABLED==='1' && shouldTryClip(data,ink,WORK_W,WORK_H,colored) ? recognizeWithClip(imageBytes,labels,colored) : colored;
   }
   const topFull = fullRanked[0];
 
@@ -661,20 +670,17 @@ export async function generateBotDrawingForText(
   promptText: string,
   rng: () => number = Math.random
 ): Promise<{ png: Buffer; categories: string[] }> {
-  const matched = matchQuickDrawCategories(promptText, 3);
-  const categories = matched.length > 0 ? matched : [randomFunCategory(rng)];
-  const sketches = await Promise.all(categories.map((cat) => pickQuickDrawSketch(cat, rng)));
-  const png = renderQuickDrawPngBuffer(sketches, rng, planSceneComposition(promptText, categories));
-  return { png, categories };
+  return generateBotDrawingSyncFromBank(promptText,rng);
 }
 
 export function generateBotDrawingSyncFromBank(
   promptText: string,
   rng: () => number = Math.random
 ): { png: Buffer; categories: string[] } {
-  const matched = matchQuickDrawCategories(promptText, 3);
-  const categories = matched.length > 0 ? matched : [randomFunCategory(rng)];
-  const sketches = categories.map((cat) => pickBundledQuickDrawSketch(cat, rng));
+  const categories = matchQuickDrawCategories(promptText, 3);
+  // An honest visual shrug is preferable to a confidently unrelated random object.
+  if (!categories.length) return { png: renderQuickDrawPngBuffer([unknownPromptIcon()],rng), categories:[] };
+  const sketches = categories.map(cat => iconForCategory(cat) ?? pickBundledQuickDrawSketch(cat,rng));
   const png = renderQuickDrawPngBuffer(sketches, rng, planSceneComposition(promptText, categories));
   return { png, categories };
 }

@@ -8,3 +8,6 @@ test-results/
 *.tsbuildinfo
 *.log
 .DS_Store
+
+/assets/clip/vision_model_quantized.onnx
+/assets/clip/vision_model_quantized.onnx.tmp
