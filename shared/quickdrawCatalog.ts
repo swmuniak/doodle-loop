@@ -360,6 +360,9 @@ export const QUICKDRAW_SYNONYMS: Record<string, string> = {
   crow: 'bird',
   robin: 'bird',
   chicken: 'duck',
+  ducky: 'duck',
+  duckie: 'duck',
+  duckling: 'duck',
   goose: 'swan',
   goldfish: 'fish',
   salmon: 'fish',
@@ -480,6 +483,17 @@ const COMBO_LOOKUP = new Map<string, string[]>(
   QUICKDRAW_COMBO_PROMPTS.map((c) => [c.text.toLowerCase().trim(), c.categories])
 );
 
+// Common multi-object concepts whose literal words are outside Quick Draw's vocabulary.
+const SEMANTIC_SCENES: ReadonlyArray<{ pattern: RegExp; categories: string[] }> = [
+  { pattern: /^wizard of oz$/, categories: ['tornado','house','rainbow'] },
+  { pattern: /^rainbow bridge$/, categories: ['rainbow','bridge'] },
+  { pattern: /^snow angel$/, categories: ['snowman','angel'] },
+  { pattern: /^stargazing$/, categories: ['star','moon'] },
+  { pattern: /^starry night$/, categories: ['star','moon'] },
+  { pattern: /^camping trip$/, categories: ['tent','campfire'] },
+  { pattern: /^rubber duck(?:y|ie)?$/, categories: ['duck'] },
+  { pattern: /^traffic jam$/, categories: ['car','traffic light','truck'] },
+];
 const FUN_BY_LOWER = new Map<string, string>(
   FUN_QUICKDRAW_CATEGORIES.map((c) => [c.toLowerCase(), c])
 );
@@ -558,6 +572,9 @@ export function matchQuickDrawCategories(inputText: string, maxCount = 3): strin
     return exactCombo.slice(0, maxCount);
   }
 
+  const scene=SEMANTIC_SCENES.find(s=>s.pattern.test(lowerRaw.replace(/[.!?]+$/,'')));
+  if(scene) return scene.categories.filter(c=>FUN_SET.has(c)).slice(0,maxCount);
+
   // 2. Exact single fun category lookup
   const exactSingle = FUN_BY_LOWER.get(lowerRaw);
   if (exactSingle) return [exactSingle];
@@ -633,15 +650,16 @@ export function matchQuickDrawCategories(inputText: string, maxCount = 3): strin
     const maxDist = tok.length >= 7 ? 2 : 1;
     let bestCat: string | null = null;
     let bestDist = maxDist + 1;
+    let tied = false;
     for (const cat of FUN_QUICKDRAW_CATEGORIES) {
       if (cat.includes(' ')) continue;
       const d = levenshtein(tok, cat.toLowerCase());
       if (d < bestDist) {
         bestDist = d;
-        bestCat = cat;
-      }
+        bestCat = cat; tied = false;
+      } else if (d === bestDist) tied = true;
     }
-    if (bestCat && !fuzzyHits.includes(bestCat)) {
+    if (bestCat && !tied && !fuzzyHits.includes(bestCat)) {
       fuzzyHits.push(bestCat);
       if (fuzzyHits.length >= maxCount) break;
     }

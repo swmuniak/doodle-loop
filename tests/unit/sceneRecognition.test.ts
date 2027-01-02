@@ -41,6 +41,11 @@ describe('scene proposals and conservative control (mock ranked labels)',()=>{
     const r=await recognizeScene(ink,W,H,full,rank('unknown',.11),async()=>rank('noise',.14));expect(r).toBeNull();
     const rejected=await recognizeScene(ink,W,H,full,rank('excluded',.99),async()=>rank('excluded',.99),{acceptLabel:l=>l!=='excluded'});expect(rejected).toBeNull();
   });
+  it('does not repeat two closely related storm labels beside a separate object',async()=>{
+    const r=await run([{x:45,y:45,label:'hurricane'},{x:175,y:45,label:'barn'},{x:45,y:145,label:'tornado'}]);
+    expect(r?.categories).toContain('barn');
+    expect(r?.categories.filter(x=>x==='hurricane'||x==='tornado')).toHaveLength(1);
+  });
   it('limits crop evaluations and handles scorer failure',async()=>{
     const {ink,full}=fixture([{x:45,y:45,label:'a'},{x:175,y:45,label:'b'},{x:45,y:145,label:'c'}]);let calls=0;
     const r=await recognizeScene(ink,W,H,full,rank('unknown',.11),async()=>{calls++;throw new Error('scorer unavailable');},{maxModelCalls:2});expect(r).toBeNull();expect(calls).toBeLessThanOrEqual(2);

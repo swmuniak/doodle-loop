@@ -101,6 +101,9 @@ export function createAppServer(options: {
       quickdrawBankCategories: qd.bankCategories,
       quickdrawBankSketches: qd.bankSketches,
       quickdrawRecognitionMode: qd.recognitionMode,
+      clipEnabled: qd.clipEnabled,
+      clipReady: qd.clipReady,
+      clipUnavailable: qd.clipUnavailable,
       serverNow: Date.now(),
     });
   });

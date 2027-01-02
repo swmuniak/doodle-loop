@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Doodle Loop — browser-based drawing telephone party game for TV host and phone players",
+  "description": "Doodle Loop \u2014 browser-based drawing telephone party game for TV host and phone players",
   "scripts": {
     "dev": "vite",
     "build:client": "vite build",
@@ -13,7 +13,9 @@
     "typecheck": "tsc --noEmit",
     "test:unit": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",
-    "test:e2e": "node --input-type=module -e \"import { execSync } from 'node:child_process'; execSync('npx esbuild tests/e2e/full-game.spec.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/e2e.mjs && node dist/e2e.mjs', { stdio: 'inherit' });\""
+    "test:e2e": "node --input-type=module -e \"import { execSync } from 'node:child_process'; execSync('npx esbuild tests/e2e/full-game.spec.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/e2e.mjs && node dist/e2e.mjs', { stdio: 'inherit' });\"",
+    "setup:clip": "node scripts/fetch-clip.mjs",
+    "build:clip": "npm run setup:clip && npm run build"
   },
   "dependencies": {
     "express": "^4.21.2",

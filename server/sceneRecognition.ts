@@ -128,6 +128,15 @@ export async function recognizeScene(ink:Uint8Array,width:number,height:number,f
       entries.push({label:top.label,prob:top.prob,box});
     }
     if(!complete||entries.length!==p.boxes.length||new Set(entries.map(e=>e.label)).size!==entries.length)continue;
+    // In a split sketch, adjacent parts of the same weather spiral may
+    // classify as both hurricane and tornado. Keep strongest evidence in
+    // this closely related family, not two names for one likely object.
+    const weather=entries.filter(e=>e.label==='hurricane'||e.label==='tornado');
+    if(weather.length>1){
+      const keep=[...weather].sort((a,b)=>b.prob-a.prob)[0];
+      for(let i=entries.length-1;i>=0;i--)if(weather.includes(entries[i])&&entries[i]!==keep)entries.splice(i,1);
+    }
+    if(entries.length<2)continue;
     const average=entries.reduce((n,e)=>n+e.prob,0)/entries.length;
     const weakest=Math.min(...entries.map(e=>e.prob));
     if(fullTop && (average<fullTop.prob*.90 || (fullTop.prob>=.65 && weakest<.48)))continue;
