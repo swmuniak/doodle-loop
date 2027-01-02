@@ -38,6 +38,7 @@ export interface DrawingStudioProps {
   promptIsRecovery?: boolean;
   timerText?: string | null;
   timerUrgent?: boolean;
+  timeExpired?: boolean;
   paused?: boolean;
   readOnly?: boolean;
   soloMode?: boolean;
@@ -77,6 +78,7 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
   promptIsRecovery = false,
   timerText = null,
   timerUrgent = false,
+  timeExpired = false,
   paused = false,
   readOnly = false,
   soloMode = false,
@@ -139,6 +141,10 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
 
   const draftTimerRef = useRef<number | null>(null);
   const dirtyRef = useRef(false);
+  const uploadingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const autoFinalizedRef = useRef(false);
+  const submittingRef = useRef(false);
   const initializedKeyRef = useRef<string | null>(null);
 
   const ensureBacking = useCallback((): HTMLCanvasElement => {
@@ -218,9 +224,25 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
     return attachCanvasTouchGuards(canvas);
   }, []);
 
-  const exportArtboard = useCallback(async (): Promise<StudioExport> => {
-    const backing = ensureBacking();
-    const hasInk = opsHaveVisibleInk(opsRef.current);
+  const exportArtboard = useCallback(async (includeActive = false): Promise<StudioExport> => {
+    let backing = ensureBacking();
+    const ops = [...opsRef.current];
+    if (includeActive && (activeStrokeRef.current || activeShapeRef.current) && !pinchModeRef.current) {
+      const snapshot = document.createElement('canvas');
+      snapshot.width = ARTBOARD_WIDTH;
+      snapshot.height = ARTBOARD_HEIGHT;
+      const ctx = snapshot.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(backing, 0, 0);
+        const active = activeStrokeRef.current
+          ? { ...activeStrokeRef.current, points: simplifyPoints([...activeStrokeRef.current.points]) }
+          : { ...activeShapeRef.current! };
+        applyDrawingOp(ctx, active);
+        ops.push(active);
+        backing = snapshot;
+      }
+    }
+    const hasInk = opsHaveVisibleInk(ops);
     let dataUrl = '';
     let mime: 'image/png' | 'image/webp' = 'image/png';
     const webpUrl = backing.toDataURL('image/webp', 0.82);
@@ -236,7 +258,7 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
       base64: b64,
       mime,
       hasInk,
-      ops: [...opsRef.current],
+      ops,
       byteLength: estimateBase64Bytes(b64),
     };
   }, [ensureBacking]);
@@ -258,8 +280,15 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
     }
     if (!onSaveDraft || readOnly) return;
     setSaveStatus('saving');
-    if (draftTimerRef.current !== null) clearTimeout(draftTimerRef.current);
-    draftTimerRef.current = window.setTimeout(async () => {
+    // Throttle rather than debounce: continuous drawing must not postpone all
+    // saves until after the timer expires. Serialize uploads to avoid an older
+    // snapshot arriving after a newer one.
+    if (draftTimerRef.current !== null || uploadingRef.current) return;
+    const upload = async () => {
+      draftTimerRef.current = null;
+      if (!dirtyRef.current || submittingRef.current) return;
+      uploadingRef.current = true;
+      dirtyRef.current = false;
       try {
         const exp = await exportArtboard();
         await onSaveDraft({
@@ -267,12 +296,17 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
           imageBase64: exp.base64,
           imageMime: exp.mime,
         });
-        dirtyRef.current = false;
-        setSaveStatus('saved');
+        if (!dirtyRef.current) setSaveStatus('saved');
       } catch {
+        dirtyRef.current = true;
         setSaveStatus('unsynced');
+      } finally {
+        uploadingRef.current = false;
+        if (mountedRef.current && dirtyRef.current && !submittingRef.current)
+          draftTimerRef.current = window.setTimeout(upload, 750);
       }
-    }, 4000);
+    };
+    draftTimerRef.current = window.setTimeout(upload, 750);
   }, [exportArtboard, onSaveDraft, readOnly, storageKey]);
 
   // Restore saved draft from server or localStorage once per round/step key
@@ -282,9 +316,8 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
     initializedKeyRef.current = key;
 
     let restored: DrawingOp[] = [];
-    if (initialOps && initialOps.length > 0) {
-      restored = initialOps;
-    } else if (storageKey) {
+    if (initialOps) restored = initialOps;
+    if (storageKey) {
       try {
         const raw = localStorage.getItem(storageKey);
         if (raw) {
@@ -309,10 +342,15 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
     renderDisplay();
   }, [storageKey, initialOps, ensureBacking, renderDisplay]);
 
-  // Flush unsynced draft on unmount if still active
+  // Stop background saves when this assignment is no longer mounted.
   useEffect(() => {
+    mountedRef.current = true;
+    submittingRef.current = false;
     return () => {
+      mountedRef.current = false;
+      submittingRef.current = true;
       if (draftTimerRef.current !== null) clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
     };
   }, []);
 
@@ -343,7 +381,7 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
   );
 
   const handleUndo = useCallback(() => {
-    if (readOnly || paused || opsRef.current.length === 0) return;
+    if (readOnly || paused || timeExpired || submittingRef.current || opsRef.current.length === 0) return;
     const popped = opsRef.current.pop()!;
     redoRef.current.push(popped);
     const backing = ensureBacking();
@@ -353,10 +391,10 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
     setRedoCount(redoRef.current.length);
     renderDisplay();
     persistLocalAndScheduleUpload();
-  }, [ensureBacking, paused, persistLocalAndScheduleUpload, readOnly, renderDisplay]);
+  }, [ensureBacking, paused, persistLocalAndScheduleUpload, readOnly, renderDisplay, timeExpired]);
 
   const handleRedo = useCallback(() => {
-    if (readOnly || paused || redoRef.current.length === 0) return;
+    if (readOnly || paused || timeExpired || submittingRef.current || redoRef.current.length === 0) return;
     const next = redoRef.current.pop()!;
     const backing = ensureBacking();
     const ctx = backing.getContext('2d', { willReadFrequently: true });
@@ -366,7 +404,7 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
     setRedoCount(redoRef.current.length);
     renderDisplay();
     persistLocalAndScheduleUpload();
-  }, [ensureBacking, paused, persistLocalAndScheduleUpload, readOnly, renderDisplay]);
+  }, [ensureBacking, paused, persistLocalAndScheduleUpload, readOnly, renderDisplay, timeExpired]);
 
   const selectTool = useCallback(
     (next: DrawTool) => {
@@ -397,7 +435,7 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
   }, [renderDisplay]);
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (readOnly || paused) return;
+    if (readOnly || paused || timeExpired || submittingRef.current) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
     try {
@@ -486,7 +524,7 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!activePointersRef.current.has(e.pointerId)) return;
+    if (timeExpired || submittingRef.current || !activePointersRef.current.has(e.pointerId)) return;
     e.preventDefault();
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -549,12 +587,19 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
     if (drawingPointerIdRef.current === e.pointerId && !pinchModeRef.current) {
       if (activeStrokeRef.current) {
         const stroke = activeStrokeRef.current;
+        if (!timeExpired && !submittingRef.current)
+          stroke.points.push(getLogicalPoint(e.clientX, e.clientY, e.pointerType === 'pen' ? e.pressure : 0.5));
         stroke.points = simplifyPoints(stroke.points);
         activeStrokeRef.current = null;
         drawingPointerIdRef.current = null;
         commitOp(stroke);
       } else if (activeShapeRef.current) {
         const shape = activeShapeRef.current;
+        if (!timeExpired && !submittingRef.current) {
+          const pt = getLogicalPoint(e.clientX, e.clientY, .5);
+          shape.x2 = pt.x;
+          shape.y2 = pt.y;
+        }
         activeShapeRef.current = null;
         drawingPointerIdRef.current = null;
         commitOp(shape);
@@ -579,7 +624,7 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
 
   // Keyboard drawing fallback + undo/redo shortcuts
   const onKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
-    if (readOnly || paused) return;
+    if (readOnly || paused || timeExpired || submittingRef.current) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
       e.preventDefault();
@@ -653,31 +698,51 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
   };
 
   const handleDoneClick = async () => {
-    if (!onDone || submitting || readOnly) return;
-    const exp = await exportArtboard();
+    if (!onDone || submittingRef.current || readOnly || timeExpired) return;
+    const exp = await exportArtboard(true);
     if (!exp.hasInk) {
       setConfirmBlank(true);
       return;
     }
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       await onDone(exp);
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
 
   const handleSubmitBlankConfirmed = async () => {
     setConfirmBlank(false);
-    if (!onDone) return;
+    if (!onDone || submittingRef.current || timeExpired) return;
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const exp = await exportArtboard();
       await onDone({ ...exp, hasInk: false });
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
+
+  // At zero, capture the complete visible sheet, even if a finger is still
+  // down. The server waits briefly for this final upload before sealing.
+  useEffect(() => {
+    if (!timeExpired || paused || readOnly || !onDone || autoFinalizedRef.current || submittingRef.current) return;
+    autoFinalizedRef.current = true;
+    submittingRef.current = true;
+    setSubmitting(true);
+    if (draftTimerRef.current !== null) clearTimeout(draftTimerRef.current);
+    void exportArtboard(true).then(exp => {
+      if (storageKey) {
+        try { localStorage.setItem(storageKey, JSON.stringify(exp.ops)); } catch { /* Storage full. */ }
+      }
+      return onDone(exp);
+    }).catch(() => setSaveStatus('unsynced')).finally(() => setSubmitting(false));
+  }, [timeExpired, paused, readOnly, onDone, exportArtboard, submitting, storageKey]);
 
   const isShapeTool = tool === 'line' || tool === 'rect' || tool === 'ellipse';
   const zoomPercent = Math.round(view.scale * 100);
@@ -779,7 +844,7 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
                 className={`tool-btn ${tool === item.id ? 'tool-btn--active' : ''}`}
                 aria-pressed={tool === item.id}
                 aria-label={item.label}
-                disabled={readOnly || paused}
+                disabled={readOnly || paused || timeExpired}
                 onClick={() => selectTool(item.id)}
               >
                 <span style={{ fontSize: '1.05rem', lineHeight: 1 }} aria-hidden="true">
@@ -792,7 +857,7 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
               type="button"
               className="tool-btn"
               aria-label="Undo"
-              disabled={readOnly || paused || undoCount === 0}
+              disabled={readOnly || paused || timeExpired || undoCount === 0}
               onClick={handleUndo}
             >
               <span style={{ fontSize: '1.05rem' }} aria-hidden="true">↶</span>
@@ -802,7 +867,7 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
               type="button"
               className="tool-btn"
               aria-label="Redo"
-              disabled={readOnly || paused || redoCount === 0}
+              disabled={readOnly || paused || timeExpired || redoCount === 0}
               onClick={handleRedo}
             >
               <span style={{ fontSize: '1.05rem' }} aria-hidden="true">↷</span>
@@ -812,7 +877,7 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
               type="button"
               className="tool-btn"
               aria-label="Clear canvas"
-              disabled={readOnly || paused || undoCount === 0}
+              disabled={readOnly || paused || timeExpired || undoCount === 0}
               onClick={() => setConfirmClear(true)}
             >
               <span style={{ fontSize: '1rem' }} aria-hidden="true">✕</span>
@@ -836,7 +901,7 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
                     style={{ background: sw.hex }}
                     aria-label={`${sw.name}${active ? ' (selected)' : ''}`}
                     aria-pressed={active}
-                    disabled={readOnly || paused}
+                    disabled={readOnly || paused || timeExpired}
                     onClick={() => {
                       pushColorRecent(sw.hex);
                       if (tool === 'eraser') setTool(prevPaintToolRef.current === 'eraser' ? 'pencil' : prevPaintToolRef.current);
@@ -868,7 +933,7 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
               <input
                 type="color"
                 value={color}
-                disabled={readOnly || paused}
+                disabled={readOnly || paused || timeExpired}
                 onChange={(e) => pushColorRecent(e.target.value)}
                 aria-label="Pick custom color"
                 style={{ width: '100%', height: '100%', border: 'none', padding: 0, cursor: 'pointer', background: 'none' }}
@@ -1020,10 +1085,10 @@ export const DrawingStudio: React.FC<DrawingStudioProps> = ({
             type="button"
             className="btn btn--primary"
             style={{ minWidth: 112 }}
-            disabled={readOnly || paused || submitting}
+            disabled={readOnly || paused || submitting || timeExpired}
             onClick={() => void handleDoneClick()}
           >
-            {submitting ? 'Sending...' : doneLabel}
+            {timeExpired || submitting ? 'Sending...' : doneLabel}
           </button>
         )}
       </div>

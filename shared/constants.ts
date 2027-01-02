@@ -25,6 +25,8 @@ export const MAX_CUSTOM_PROMPT_LENGTH = 100;
 export const ROOM_CODE_LENGTH = 6;
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
+// Bounded delivery window after drawing locks on the phone.
+export const DRAW_UPLOAD_GRACE_MS = 3_000;
 export const INTERSTITIAL_MS = 2_000;
 export const STEP_EXTENSION_MS = 30_000;
 export const ROOM_IDLE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours

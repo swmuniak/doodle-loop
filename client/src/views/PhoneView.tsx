@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AVATARS } from '@shared/avatars';
-import { AWARD_META, MAX_GUESS_LENGTH, MAX_NICKNAME_LENGTH, REACTION_META } from '@shared/constants';
-import type { AvatarId, AwardCategory, DrawingOp, PlayerSnapshot } from '@shared/types';
+import { MAX_GUESS_LENGTH, MAX_NICKNAME_LENGTH, REACTION_META } from '@shared/constants';
+import type { AvatarId, DrawingOp, PlayerSnapshot } from '@shared/types';
 import {
   clearLastPlayerSession,
   clearSessionCred,
@@ -22,6 +22,7 @@ import {
 import { AvatarIcon } from '../components/art/AvatarIcon';
 import { DoodleLogoLight } from '../components/art/DoodleLogo';
 import { AuthorizedImg } from '../components/AuthorizedImg';
+import { AwardBallot } from '../components/AwardBallot';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { WaitingFactCard } from '../components/WaitingFactCard';
 import { DrawingStudio, type StudioExport } from '../components/studio/DrawingStudio';
@@ -53,7 +54,7 @@ export const PhoneView: React.FC<{
   const [roomId, setRoomId] = useState<string | null>(null);
   const [roomCode, setRoomCode] = useState<string | null>(initialCode ? initialCode.toUpperCase() : null);
   const [seatToken, setSeatToken] = useState<string | null>(null);
-  const [initialOps, setInitialOps] = useState<DrawingOp[] | undefined>(undefined);
+  const [initialOps, setInitialOps] = useState<{ key: string; ops: DrawingOp[] } | undefined>(undefined);
 
   // Resilient rejoin / seat reclaim state
   const [rejoinStatus, setRejoinStatus] = useState<'idle' | 'rejoining' | 'error'>('idle');
@@ -115,7 +116,10 @@ export const PhoneView: React.FC<{
         seatId: playerSnap.mySeat.seatId,
         nickname: playerSnap.mySeat.nickname,
       });
-      if (res.draft?.ops) setInitialOps(res.draft.ops);
+      if (res.draft?.ops && playerSnap.assignment) setInitialOps({
+        key: `${playerSnap.assignment.roundId}:${playerSnap.assignment.step}`,
+        ops: res.draft.ops,
+      });
       if (res.draft?.text) setGuessText(res.draft.text);
       conn.setSnapshot(playerSnap);
       setRoomId(rid);
@@ -247,7 +251,10 @@ export const PhoneView: React.FC<{
             seatId: sid,
             nickname: playerSnap.mySeat.nickname,
           });
-          if (res.draft?.ops) setInitialOps(res.draft.ops);
+          if (res.draft?.ops && playerSnap.assignment) setInitialOps({
+        key: `${playerSnap.assignment.roundId}:${playerSnap.assignment.step}`,
+        ops: res.draft.ops,
+      });
           if (res.draft?.text) setGuessText(res.draft.text);
           conn.setSnapshot(playerSnap);
           setRoomId(pendingReclaim.roomId);
@@ -873,6 +880,8 @@ export const PhoneView: React.FC<{
       {/* --- DRAW --- */}
       {isDrawPhase && (
         <DrawingStudio
+          key={`${assignment.roundId}:${assignment.step}`}
+          timeExpired={countdown.remainingSec === 0 && !pub.paused}
           promptLabel={assignment.step === 1 ? 'Draw your clue:' : 'Draw this:'}
           promptText={assignment.promptText ?? ''}
           promptIsRecovery={assignment.promptIsRecovery}
@@ -880,7 +889,7 @@ export const PhoneView: React.FC<{
           timerUrgent={countdown.urgent}
           paused={pub.paused}
           storageKey={`dl-draft:${roomId}:${mySeat.seatId}:${assignment.roundId}:${assignment.step}`}
-          initialOps={initialOps}
+          initialOps={initialOps?.key === `${assignment.roundId}:${assignment.step}` ? initialOps.ops : undefined}
           onSaveDraft={async (payload) => {
             if (!roomId || !seatToken) return;
             await saveDraft(roomId, seatToken, {
@@ -1039,39 +1048,8 @@ export const PhoneView: React.FC<{
 
       {/* --- AWARDS VOTING --- */}
       {!snap.waitingForNextGame && pub.phase === 'AWARDS' && pub.awards && (
-        <main style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {AWARD_META.map((cat) => {
-            const candidates = pub.awards!.candidates[cat.id].filter(
-              (c) => cat.id === 'biggest_detour' || c.authorSeatId !== mySeat.seatId
-            );
-            const myPick = pub.awards!.myVotes?.[cat.id];
-            return (
-              <section key={cat.id} className="paper-sheet" style={{ padding: 14 }}>
-                <h2 style={{ fontSize: '1.25rem', color: 'var(--red-dark)' }}>{cat.label}</h2>
-                <p style={{ fontSize: '0.88rem', color: 'var(--ink-soft)', margin: '4px 0 10px' }}>{cat.desc}</p>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {candidates.map((cand) => (
-                    <button
-                      key={cand.id}
-                      type="button"
-                      className={`btn btn--sm ${myPick === cand.id ? 'btn--green' : ''}`}
-                      style={{ whiteSpace: 'normal', textAlign: 'left', justifyContent: 'flex-start', padding: '10px 12px', borderRadius: 12 }}
-                      onClick={() =>
-                        void act({
-                          type: 'voteAward',
-                          category: cat.id as AwardCategory,
-                          candidateId: cand.id,
-                        })
-                      }
-                    >
-                      {cand.label}
-                    </button>
-                  ))}
-                </div>
-              </section>
-            );
-          })}
-        </main>
+        <AwardBallot awards={pub.awards} seatId={mySeat.seatId} seatToken={seatToken}
+          onVote={(category, candidateId) => void act({ type: 'voteAward', category, candidateId })} />
       )}
 
       {/* --- GALLERY --- */}
