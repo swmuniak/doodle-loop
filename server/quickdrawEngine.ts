@@ -527,18 +527,22 @@ function randomFunCategory(rng: () => number = Math.random): string {
   return FUN_QUICKDRAW_CATEGORIES[Math.floor(rng() * FUN_QUICKDRAW_CATEGORIES.length)] ?? 'cat';
 }
 
+export function fallbackGuessFromRanking(
+  ranking: ReadonlyArray<{label:string;prob:number}>, rng:()=>number = Math.random
+): ClassifyResult {
+  const best=ranking.find(item => !BORING_QUICKDRAW_CATEGORIES.has(item.label) && Number.isFinite(item.prob));
+  if(best) return {text:formatQuickDrawLabel(best.label),categories:[best.label],confidence:Math.max(0,Math.min(1,best.prob)),isCombo:false};
+  const fallback=randomFunCategory(rng);
+  return {text:formatQuickDrawLabel(fallback),categories:[fallback],confidence:0,isCombo:false};
+}
+
 export async function classifyDrawingBuffer(
   imageBytes: Buffer,
   rng: () => number = Math.random
 ): Promise<ClassifyResult> {
   const { labels } = ensureLabelsAndBank();
   const sess = await getSession();
-  if (!sess) {
-    if (process.env.DOODLE_LEGACY_RECOGNITION !== '1')
-      return { text: 'An unclear doodle', categories: [], confidence: 0, isCombo: false };
-    const fallback = randomFunCategory(rng);
-    return { text: formatQuickDrawLabel(fallback), categories: [fallback], confidence: 0, isCombo: false };
-  }
+  if (!sess) return fallbackGuessFromRanking([], rng);
 
   const { data } = await sharp(imageBytes)
     .toColorspace('srgb')
@@ -565,10 +569,10 @@ export async function classifyDrawingBuffer(
 
   const fullBox = measureInkBox(ink, 0, WORK_W - 1);
   if (fullBox.inkPixels < 12) {
-    if (process.env.DOODLE_LEGACY_RECOGNITION !== '1')
-      return { text: 'An unclear doodle', categories: [], confidence: 0, isCombo: false };
-    const fallback = randomFunCategory(rng);
-    return { text: formatQuickDrawLabel(fallback), categories: [fallback], confidence: 0, isCombo: false };
+    if (process.env.DOODLE_LEGACY_RECOGNITION !== '1') {
+      return { text: 'Blank page', categories: [], confidence: 0, isCombo: false };
+    }
+    return fallbackGuessFromRanking([], rng);
   }
 
   const legacy = process.env.DOODLE_LEGACY_RECOGNITION === '1';
@@ -579,16 +583,10 @@ export async function classifyDrawingBuffer(
       (box) => runModelOnCrop(sess, labels, ink, box, true),
       { formatLabel: formatQuickDrawLabel, acceptLabel: (label) => !BORING_QUICKDRAW_CATEGORIES.has(label), maxModelCalls: 8, budgetMs: 1200 }
     );
-    if (result) return result;
-    // A telephone-game bot should still make a tentative, evidence-based
-    // guess when it has a plausible label. Never invent a random category
-    // or imply certainty; the next artist can still interpret the word.
-    const tentative = fullRanked.find((item) => !BORING_QUICKDRAW_CATEGORIES.has(item.label));
-    if (tentative && tentative.prob >= 0.10) {
-      return { text: 'Maybe ' + formatQuickDrawLabel(tentative.label).toLowerCase(),
-        categories: [tentative.label], confidence: tentative.prob, isCombo: false };
-    }
-    return { text: 'An unclear doodle', categories: [], confidence: 0, isCombo: false };
+    // Games need a guess, even if the model has low confidence. Scene
+    // evidence still decides whether to include multiple labels; otherwise
+    // use the best plausible object without passing uncertainty to the next artist.
+    return result ?? fallbackGuessFromRanking(fullRanked, rng);
   }
   const topFull = fullRanked[0];
 
