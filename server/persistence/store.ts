@@ -1,3 +1,4 @@
+import type { GeminiReservation } from '../geminiBudget.js';
 import type { DraftRecord, InternalRoom } from '../../shared/types.js';
 
 export interface StoredAssetMeta {
@@ -19,6 +20,8 @@ export interface StoredAsset {
 
 export interface PersistenceStore {
   readonly kind: 'firestore' | 'file' | 'memory';
+  /** Reserve paid bot work durably before starting an external request. Unsupported stores deny. */
+  reserveGeminiCall?(reservation: GeminiReservation): Promise<boolean>;
   saveRoom(room: InternalRoom, expectedRevision?: number): Promise<void>;
   getRoom(roomId: string): Promise<InternalRoom | null>;
   getRoomIdByCode(code: string): Promise<string | null>;

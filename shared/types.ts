@@ -195,6 +195,7 @@ export interface PublicRoomState {
   roundNumber: number;
   revision: number;
   settings: RoomSettings;
+  aiBotProvider?: 'gemini' | 'local';
   seats: PublicSeatView[];
   activePlayerCount: number;
   step: number;

@@ -1,3 +1,4 @@
+import type { GeminiReservation } from '../geminiBudget.js';
 import type { DraftRecord, InternalRoom } from '../../shared/types.js';
 import { MemoryStore } from './memoryStore.js';
 import {
@@ -38,6 +39,12 @@ export class ResilientStore implements PersistenceStore {
 
   private isPrimaryWriteAllowed(): boolean {
     return Date.now() >= this.writePausedUntil;
+  }
+
+  async reserveGeminiCall(reservation: GeminiReservation): Promise<boolean> {
+    // Never use in-memory fallback for paid operations (would reset caps).
+    if (!this.isPrimaryWriteAllowed() || !this.primary.reserveGeminiCall) return false;
+    try { return await this.primary.reserveGeminiCall(reservation); } catch { return false; }
   }
 
   async saveRoom(room: InternalRoom, expectedRevision?: number): Promise<void> {

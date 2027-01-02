@@ -6,6 +6,7 @@ import QRCode from 'qrcode';
 import { z } from 'zod';
 import { APP_VERSION, MAX_NICKNAME_LENGTH } from '../shared/constants.js';
 import type { PersistenceStore } from './persistence/store.js';
+import type { GeminiBots } from './geminiBots.js';
 import { RoomError, RoomManager } from './roomManager.js';
 import {
   extractBearerToken,
@@ -44,6 +45,7 @@ export function createAppServer(options: {
   store: PersistenceStore;
   clientDistDir?: string;
   rateLimitScale?: number;
+  geminiBots?: GeminiBots; // test injection; never accepted from an HTTP request
 }): AppServer {
   const { store, rateLimitScale = 1 } = options;
   const app = express();
@@ -51,7 +53,7 @@ export function createAppServer(options: {
   app.set('trust proxy', 1);
 
   warmupQuickDrawEngine();
-  const roomManager = new RoomManager(store);
+  const roomManager = new RoomManager(store, Math.random, options.geminiBots);
 
   const createLimiter = new SlidingWindowRateLimiter(Math.round(15 * rateLimitScale), 60_000);
   const joinLimiter = new SlidingWindowRateLimiter(Math.round(30 * rateLimitScale), 60_000);
@@ -104,6 +106,7 @@ export function createAppServer(options: {
       clipEnabled: qd.clipEnabled,
       clipReady: qd.clipReady,
       clipUnavailable: qd.clipUnavailable,
+      geminiEnabled: roomManager.geminiEnabled,
       serverNow: Date.now(),
     });
   });

@@ -64,6 +64,7 @@ import {
   generateBotDrawingSyncFromBank,
   generateBotGuessForImage,
 } from './quickdrawEngine.js';
+import { createGeminiBots, type GeminiBots } from './geminiBots.js';
 import type { PersistenceStore, StoredAsset } from './persistence/store.js';
 import {
   generateOpaqueToken,
@@ -144,7 +145,8 @@ export class RoomManager {
 
   constructor(
     private readonly store: PersistenceStore,
-    private readonly rng: Rng = Math.random
+    private readonly rng: Rng = Math.random,
+    private readonly gemini: GeminiBots = createGeminiBots(store)
   ) {
     this.sweeper = setInterval(() => {
       void this.sweepExpiredRooms();
@@ -158,6 +160,8 @@ export class RoomManager {
     }, 2_000);
     this.watchdog.unref?.();
   }
+
+  get geminiEnabled():boolean { return this.gemini.enabled; }
 
   private roomHasActiveBots(room: InternalRoom): boolean {
     if (room.phase === 'LOBBY') {
@@ -360,11 +364,16 @@ export class RoomManager {
           if (task.type === 'prompt') {
             return { seatId: task.seatId, type: 'prompt' as const, text: task.choiceText! };
           }
+          const geminiTask = {roomId,roundId,step,seatId:task.seatId};
           if (task.type === 'draw') {
+            const better = await this.gemini.draw(geminiTask, task.promptText ?? '');
+            if (better) return {seatId:task.seatId,type:'draw' as const,png:better};
             const res = await generateBotDrawingForText(task.promptText ?? '', this.rng);
             return { seatId: task.seatId, type: 'draw' as const, png: res.png };
           }
           if (task.assetBytes) {
+            const better = await this.gemini.guess(geminiTask, task.assetBytes);
+            if (better) return {seatId:task.seatId,type:'guess' as const,text:better};
             const guess = await generateBotGuessForImage(task.assetBytes, this.rng);
             return { seatId: task.seatId, type: 'guess' as const, text: guess.text };
           }
@@ -2764,6 +2773,7 @@ export class RoomManager {
       roundNumber: room.roundNumber,
       revision: room.revision,
       settings: structuredClone(room.settings),
+      aiBotProvider: this.gemini.enabled ? 'gemini' : 'local',
       seats,
       activePlayerCount,
       step: room.step,

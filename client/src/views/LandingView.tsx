@@ -163,7 +163,7 @@ export const LandingView: React.FC<{
           ))}
         </div>
         <p style={{ marginTop: 14, fontSize: '0.78rem', color: 'var(--ink-muted)' }}>
-          Bot drawings use adapted sketches from the <a href="https://github.com/googlecreativelab/quickdraw-dataset" target="_blank" rel="noreferrer">Quick, Draw! Dataset</a> by Google, Inc., <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>. Sketches are selected, resized, recolored and combined into scenes.
+          Local bot drawings use adapted sketches from the <a href="https://github.com/googlecreativelab/quickdraw-dataset" target="_blank" rel="noreferrer">Quick, Draw! Dataset</a> by Google, Inc., <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>. Sketches are selected, resized, recolored and combined into scenes. In games with AI bots, only the bot’s current drawing or clue may be processed by Google Gemini; avoid personal or identifying information.
         </p>
       </section>
     </main>

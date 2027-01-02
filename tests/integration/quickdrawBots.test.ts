@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AddressInfo } from 'node:net';
 import { createAppServer, type AppServer } from '../../server/app.js';
+import { GeminiBots } from '../../server/geminiBots.js';
 import { MemoryStore } from '../../server/persistence/memoryStore.js';
 import { pickBundledQuickDrawSketch, renderQuickDrawPngBuffer } from '../../server/quickdrawEngine.js';
 import { validateSubmittedImage } from '../../server/imageValidation.js';
@@ -14,9 +15,9 @@ afterEach(async () => {
   }
 });
 
-async function startTestServer() {
+async function startTestServer(geminiBots?: GeminiBots) {
   process.env.DOODLE_OFFLINE_QUICKDRAW = '1';
-  const app = createAppServer({ store: new MemoryStore(), rateLimitScale: 100 });
+  const app = createAppServer({ store: new MemoryStore(), rateLimitScale: 100, geminiBots });
   servers.push(app);
   await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r));
   const { port } = app.server.address() as AddressInfo;
@@ -40,8 +41,14 @@ async function api<T>(
 }
 
 describe('Quick, Draw! bots integration (2-4 players -> 6 players)', () => {
-  it('auto-fills lobby to 6, adapts when humans join/leave, enforces quickdraw pack, and plays full 6-chain round with real ONNX guesses & drawings', async () => {
-    const { base } = await startTestServer();
+  it.each(['local','gemini-mock'] as const)('plays a full six-chain game with %s bots, including fallback, room isolation and awards', async (mode) => {
+    let requests=0;
+    const gemini = mode==='gemini-mock' ? new GeminiBots({reserveGeminiCall:async()=>true},{generate:async (_system,parts,kind)=>{
+      requests++; if(requests%3===0)return null; // simulate failure, must fall back locally
+      if(kind==='guess'){expect(parts.length).toBe(1);expect('inlineData' in parts[0]).toBe(true);return 'A pretend pizza';}
+      expect(parts.length).toBe(1);expect('text' in parts[0]).toBe(true);return JSON.stringify([['e',50,37,15,20,'p','k',1]]);
+    }}) : undefined;
+    const { base } = await startTestServer(gemini);
     const room = (
       await api<{ roomId: string; code: string; hostControlToken: string }>(base, '/api/rooms', {
         method: 'POST',
@@ -240,5 +247,6 @@ describe('Quick, Draw! bots integration (2-4 players -> 6 players)', () => {
     }
     expect(verifiedBotDrawings).toBeGreaterThanOrEqual(6);
     expect(verifiedBotGuesses).toBeGreaterThanOrEqual(6);
+    if(gemini){expect(requests).toBeGreaterThanOrEqual(12);expect(chains.some(c=>c.entries.some(e=>e.text==='A pretend pizza'))).toBe(true);}
   }, 45000);
 });

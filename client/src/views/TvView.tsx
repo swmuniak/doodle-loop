@@ -335,7 +335,7 @@ export const TvView: React.FC<{
                         {seat.isCaptain && <span className="pill pill--yellow" style={{ marginLeft: 8, fontSize: '0.7rem' }}>Captain</span>}
                       </div>
                       <div style={{ fontSize: '0.9rem', fontWeight: 700, color: seat.isBot || seat.ready ? 'var(--green-dark)' : 'var(--ink-muted)' }}>
-                        {seat.isBot ? 'Quick, Draw! AI' : !seat.connected ? 'Reconnecting...' : seat.ready ? 'Ready!' : 'Joined'}
+                        {seat.isBot ? (pub.aiBotProvider === 'gemini' ? 'Gemini / local AI' : 'Quick, Draw! AI') : !seat.connected ? 'Reconnecting...' : seat.ready ? 'Ready!' : 'Joined'}
                       </div>
                     </div>
                     {canControl && !seat.isBot && (
@@ -436,13 +436,13 @@ export const TvView: React.FC<{
                       })
                     }
                   />
-                  <span>Fill to 6 with Quick, Draw! Bots (+{6 - humanSeats.length})</span>
+                  <span>Fill to 6 with {pub.aiBotProvider === 'gemini' ? 'AI Bots (Gemini/local)' : 'Quick, Draw! Bots'} (+{6 - humanSeats.length})</span>
                 </label>
               )}
 
               {botsActive ? (
                 <p style={{ fontSize: '0.86rem', color: 'var(--ink-soft)', margin: '2px 0' }}>
-                  6-player Quick, Draw! Loop: clues locked to Quick, Draw! &amp; combos.
+                  6-player Quick, Draw! Loop: clues locked to Quick, Draw! &amp; combos. {pub.aiBotProvider === 'gemini' && 'Bot assignments may be processed by Google Gemini; use no private or identifying information.'}
                 </p>
               ) : (
                 occupyingSeats.length === 2 && (
@@ -500,7 +500,7 @@ export const TvView: React.FC<{
                         {seat.isBot && <span className="pill pill--blue" style={{ marginLeft: 8, fontSize: '0.68rem' }}>BOT</span>}
                       </div>
                       <div style={{ fontSize: '0.9rem', fontWeight: 700, color: seat.isBot || seat.ready ? 'var(--green-dark)' : 'var(--ink-muted)' }}>
-                        {seat.isBot ? 'Quick, Draw! AI' : !seat.connected ? 'Reconnecting...' : seat.ready ? 'Ready!' : 'Joined'}
+                        {seat.isBot ? (pub.aiBotProvider === 'gemini' ? 'Gemini / local AI' : 'Quick, Draw! AI') : !seat.connected ? 'Reconnecting...' : seat.ready ? 'Ready!' : 'Joined'}
                       </div>
                     </div>
                     {canControl && !seat.isBot && (
@@ -1060,7 +1060,7 @@ export const TvView: React.FC<{
                   checked={Boolean(pub.settings.fillWithBots)}
                   onChange={(e) => void act({ type: 'updateSettings', settings: { fillWithBots: e.target.checked } })}
                 />
-                Fill to 6 players with Quick, Draw! Bots (2–4 players)
+                Fill to 6 players with AI bots (2–4 players)
               </label>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, cursor: botsActive ? 'not-allowed' : 'pointer', opacity: botsActive ? 0.55 : 1 }}>
                 <input
