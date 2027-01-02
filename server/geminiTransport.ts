@@ -10,7 +10,13 @@ export interface GeminiTransport {
   generate(system: string, parts: GeminiPart[], kind: GeminiKind): Promise<string | null>;
 }
 export interface GeminiUsage { inputTokens: number; outputTokens: number; thinkingTokens: number }
+export type GeminiDiagnostic =
+  | { code: 'http_error'; status: number }
+  | { code: 'finish_reason'; reason: 'MAX_TOKENS'|'SAFETY'|'RECITATION'|'OTHER' }
+  | { code: 'ok'|'invalid_input'|'auth_error'|'request_error'|'deadline'|'response_too_large_or_empty'|'invalid_json'|'blocked'|'invalid_response' };
 export interface GeminiTransportDeps {
+  /** Fixed reason codes and HTTP status only; no payloads, provider message text or secrets. */
+  onDiagnostic?: (diagnostic: GeminiDiagnostic) => void;
   /** Optional benchmark telemetry; never receives prompts, credentials or generated text. */
   onUsage?: (usage: GeminiUsage) => void;
   fetch?: typeof fetch;
@@ -26,9 +32,12 @@ const MAX_RESPONSE_BYTES = 64_000;
 const isModel = (value: string): value is GeminiModel => (GEMINI_MODELS as readonly string[]).includes(value);
 
 /** Explicit enablement. Invalid configured model/project fails closed. */
-export function getGeminiConfig(env: NodeJS.ProcessEnv = process.env): GeminiConfig | null {
-  if (env.DOODLE_GEMINI_ENABLED !== '1') return null;
-  const model = env.DOODLE_GEMINI_MODEL ?? GEMINI_MODELS[0];
+export function getGeminiConfig(env: NodeJS.ProcessEnv = process.env, kind: GeminiKind = 'guess'): GeminiConfig | null {
+  // Explicit master off overrides both features; legacy on enables guessing only.
+  if (env.DOODLE_GEMINI_ENABLED !== undefined && env.DOODLE_GEMINI_ENABLED !== '1') return null;
+  const enabled = kind === 'guess' ? (env.DOODLE_GEMINI_GUESS_ENABLED ?? env.DOODLE_GEMINI_ENABLED) : env.DOODLE_GEMINI_DRAW_ENABLED;
+  if (enabled !== '1') return null;
+  const model = (kind === 'guess' ? env.DOODLE_GEMINI_GUESS_MODEL : env.DOODLE_GEMINI_DRAW_MODEL) ?? env.DOODLE_GEMINI_MODEL ?? GEMINI_MODELS[0];
   const project = env.DOODLE_GEMINI_PROJECT ?? PROJECT;
   return project === PROJECT && isModel(model) ? { project, model } : null;
 }
@@ -127,24 +136,27 @@ export function createGeminiTransport(config: GeminiConfig, deps: GeminiTranspor
     return auth.getAccessToken();
   });
   const fetcher = deps.fetch ?? globalThis.fetch;
+  const emit = (diagnostic: GeminiDiagnostic) => { try { deps.onDiagnostic?.(diagnostic); } catch {} };
   return {
     async generate(system, input, kind) {
       if (config.project !== PROJECT || !isModel(config.model) || !['guess', 'draw'].includes(kind) ||
-        typeof system !== 'string' || !system.trim() || system.length > 12_000) return null;
+        typeof system !== 'string' || !system.trim() || system.length > 12_000) { emit({code:'invalid_input'}); return null; }
       const parts = safeParts(input, kind);
-      if (!parts) return null;
+      if (!parts) { emit({code:'invalid_input'}); return null; }
       const controller = new AbortController();
       const deadlineMs = kind === 'draw' ? DRAW_DEADLINE_MS : GUESS_DEADLINE_MS;
       const duration = Math.min(deadlineMs, Math.max(1, Number.isFinite(deps.timeoutMs) ? deps.timeoutMs! : deadlineMs));
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let diagnostic: GeminiDiagnostic = {code:'auth_error'};
       try {
         const deadline = new Promise<null>(resolve => {
-          timer = setTimeout(() => { controller.abort(); resolve(null); }, duration);
+          timer = setTimeout(() => { diagnostic = {code:'deadline'}; controller.abort(); resolve(null); }, duration);
         });
         const operation = (async () => {
           const token = await getAccessToken();
           // An auth call that outlived the deadline may never start inference.
           if (controller.signal.aborted || typeof token !== 'string' || !token.trim()) return null;
+          diagnostic = {code:'request_error'};
           const url = `https://aiplatform.googleapis.com/v1/projects/${PROJECT}/locations/global/publishers/google/models/${config.model}:generateContent`;
           const response = await fetcher(url, {
             method: 'POST',
@@ -156,7 +168,7 @@ export function createGeminiTransport(config: GeminiConfig, deps: GeminiTranspor
               contents: [{ role: 'user', parts }],
               generationConfig: {
                 candidateCount: 1,
-                maxOutputTokens: kind === 'guess' ? 48 : 1200,
+                maxOutputTokens: kind === 'guess' ? (config.model === 'gemini-3.5-flash-lite' ? 48 : 256) : 1800,
                 thinkingConfig: {
                   thinkingLevel: kind === 'guess' && config.model !== 'gemini-4-hydrogen' ? 'MINIMAL' : 'LOW',
                   includeThoughts: false,
@@ -167,16 +179,31 @@ export function createGeminiTransport(config: GeminiConfig, deps: GeminiTranspor
           });
           if (controller.signal.aborted) return null;
           const body = await readBoundedBody(response, controller.signal);
-          if (controller.signal.aborted || body === null) return null;
+          if (controller.signal.aborted) return null;
+          if (body === null) { diagnostic = response.ok ? {code:'response_too_large_or_empty'} : {code:'http_error',status:response.status}; return null; }
+          diagnostic = response.ok ? {code:'invalid_json'} : {code:'http_error',status:response.status};
           const parsed: unknown = JSON.parse(body);
           const usage = deps.onUsage && extractUsage(parsed);
           if (usage) {
             // A benchmark collector failure must not affect normal generation.
             try { deps.onUsage?.(usage); } catch {}
           }
-          return response.ok ? extractText(parsed, kind) : null;
+          if (!response.ok) return null;
+          diagnostic = {code:'invalid_response'};
+          const result = extractText(parsed, kind);
+          if (result) { diagnostic = {code:'ok'}; return result; }
+          const root = parsed as {promptFeedback?:{blockReason?:unknown}; candidates?:Array<{finishReason?:unknown;safetyRatings?:Array<{blocked?:boolean}>}>}|null;
+          const candidate = Array.isArray(root?.candidates) ? root?.candidates[0] : null;
+          if (root?.promptFeedback?.blockReason || candidate?.safetyRatings?.some(r=>r.blocked)) diagnostic = {code:'blocked'};
+          else if (candidate?.finishReason && candidate.finishReason !== 'STOP') {
+            const r = candidate.finishReason;
+            diagnostic = {code:'finish_reason',reason:r === 'MAX_TOKENS'||r === 'SAFETY'||r === 'RECITATION'?r:'OTHER'};
+          } else diagnostic = {code:'invalid_response'};
+          return null;
         })().catch(() => null);
-        return await Promise.race([operation, deadline]);
+        const result = await Promise.race([operation, deadline]);
+        emit(diagnostic);
+        return result;
       } finally {
         if (timer) clearTimeout(timer);
         controller.abort();

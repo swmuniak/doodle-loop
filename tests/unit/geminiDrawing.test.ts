@@ -20,6 +20,7 @@ describe('safe model doodle rendering', () => {
   });
   it.each([
     '<svg><script>alert(1)</script></svg>',
+    '[["r",3,3,94,69,"y","k",1],["e",40,30,10,10,"r","k",1]]',
     '[["e",40,30,10,10,"<svg","k",1]]',
     '[["text",10,10,"ANSWER"]]',
     '[["e",40,30,10,10,"__proto__","k",1]]',

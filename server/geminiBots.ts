@@ -14,8 +14,10 @@ type BudgetStore = Pick<PersistenceStore,'reserveGeminiCall'>;
 /** In-game provider: only the current assignment crosses the request boundary. */
 export class GeminiBots {
   private active=0;
-  constructor(private readonly store:BudgetStore, private readonly transport:GeminiTransport|null) {}
-  get enabled(){return !!this.transport && !!this.store.reserveGeminiCall;}
+  constructor(private readonly store:BudgetStore, private readonly guessTransport:GeminiTransport|null, private readonly drawTransport:GeminiTransport|null = guessTransport) {}
+  get guessingEnabled(){return !!this.guessTransport && !!this.store.reserveGeminiCall;}
+  get drawingEnabled(){return !!this.drawTransport && !!this.store.reserveGeminiCall;}
+  get enabled(){return this.guessingEnabled || this.drawingEnabled;}
   private async run<T>(task:GeminiTask, action:()=>Promise<T|null>):Promise<T|null>{
     if(!this.enabled||this.active>=4)return null;
     this.active++;
@@ -26,7 +28,7 @@ export class GeminiBots {
     }catch{return null;}finally{this.active--;}
   }
   async guess(task:GeminiTask, image:Buffer):Promise<string|null>{
-    if(!this.enabled || image.byteLength>1_048_576)return null;
+    if(!this.guessingEnabled || image.byteLength>1_048_576)return null;
     // Decode/resize, strip metadata and bound image input. No name, token, URL or hidden phrase.
     try{
       const png=await sharp(image,{limitInputPixels:1024*768}).flatten({background:'white'})
@@ -35,7 +37,7 @@ export class GeminiBots {
       let ink=0;for(let i=0;i<small.length;i+=3){if(Math.min(small[i],small[i+1],small[i+2])<220)ink++;}
       if(ink<4)return null; // incumbent handles truly blank page without paid calls.
       return await this.run(task,async()=>{
-        const text=await this.transport!.generate(GEMINI_GUESS_SYSTEM,[{inlineData:{mimeType:'image/png',data:png.toString('base64')}}],'guess');
+        const text=await this.guessTransport!.generate(GEMINI_GUESS_SYSTEM,[{inlineData:{mimeType:'image/png',data:png.toString('base64')}}],'guess');
         if(typeof text!=='string'||text.length>MAX_GUESS_LENGTH*2||/https?:\/\/|<[^>]*>|\x60\x60\x60/i.test(text))return null;
         const clean=sanitizePlainText(text,MAX_GUESS_LENGTH);
         return clean||null;
@@ -43,10 +45,11 @@ export class GeminiBots {
     }catch{return null;}
   }
   async draw(task:GeminiTask,clue:string):Promise<Buffer|null>{
+    if(!this.drawingEnabled)return null;
     const prompt=sanitizePlainText(clue,MAX_CUSTOM_PROMPT_LENGTH);
     if(!prompt)return null;
     return this.run(task,async()=>{
-      const text=await this.transport!.generate(GEMINI_DRAW_SYSTEM,[{text:prompt}],'draw');
+      const text=await this.drawTransport!.generate(GEMINI_DRAW_SYSTEM,[{text:prompt}],'draw');
       if(!text)return null;
       const png=await renderGeminiDrawing(text);
       if(!png)return null;
@@ -56,6 +59,6 @@ export class GeminiBots {
   }
 }
 export function createGeminiBots(store:BudgetStore):GeminiBots{
-  const config=getGeminiConfig();
-  return new GeminiBots(store,config?createGeminiTransport(config):null);
+  const guess=getGeminiConfig(process.env,'guess'), draw=getGeminiConfig(process.env,'draw');
+  return new GeminiBots(store,guess?createGeminiTransport(guess):null,draw?createGeminiTransport(draw):null);
 }

@@ -41,13 +41,15 @@ async function api<T>(
 }
 
 describe('Quick, Draw! bots integration (2-4 players -> 6 players)', () => {
-  it.each(['local','gemini-mock'] as const)('plays a full six-chain game with %s bots, including fallback, room isolation and awards', async (mode) => {
-    let requests=0;
-    const gemini = mode==='gemini-mock' ? new GeminiBots({reserveGeminiCall:async()=>true},{generate:async (_system,parts,kind)=>{
+  it.each(['local','gemini-mock','gemini-guess-only'] as const)('plays a full six-chain game with %s bots, including fallback, room isolation and awards', async (mode) => {
+    let requests=0, draws=0;
+    const transport = {generate:async (_system:string,parts:import('../../server/geminiTransport.js').GeminiPart[],kind:import('../../server/geminiTransport.js').GeminiKind)=>{
+      if(kind==='draw')draws++;
       requests++; if(requests%3===0)return null; // simulate failure, must fall back locally
       if(kind==='guess'){expect(parts.length).toBe(1);expect('inlineData' in parts[0]).toBe(true);return 'A pretend pizza';}
       expect(parts.length).toBe(1);expect('text' in parts[0]).toBe(true);return JSON.stringify([['e',50,37,15,20,'p','k',1]]);
-    }}) : undefined;
+    }};
+    const gemini = mode==='local' ? undefined : new GeminiBots({reserveGeminiCall:async()=>true},transport,mode==='gemini-guess-only'?null:transport);
     const { base } = await startTestServer(gemini);
     const room = (
       await api<{ roomId: string; code: string; hostControlToken: string }>(base, '/api/rooms', {
@@ -247,6 +249,7 @@ describe('Quick, Draw! bots integration (2-4 players -> 6 players)', () => {
     }
     expect(verifiedBotDrawings).toBeGreaterThanOrEqual(6);
     expect(verifiedBotGuesses).toBeGreaterThanOrEqual(6);
-    if(gemini){expect(requests).toBeGreaterThanOrEqual(12);expect(chains.some(c=>c.entries.some(e=>e.text==='A pretend pizza'))).toBe(true);}
+    if(gemini){expect(requests).toBeGreaterThanOrEqual(mode==='gemini-guess-only'?6:12);expect(chains.some(c=>c.entries.some(e=>e.text==='A pretend pizza'))).toBe(true);}
+    if(mode==='gemini-guess-only')expect(draws).toBe(0);
   }, 45000);
 });

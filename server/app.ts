@@ -107,6 +107,8 @@ export function createAppServer(options: {
       clipReady: qd.clipReady,
       clipUnavailable: qd.clipUnavailable,
       geminiEnabled: roomManager.geminiEnabled,
+      geminiGuessingEnabled: roomManager.geminiGuessingEnabled,
+      geminiDrawingEnabled: roomManager.geminiDrawingEnabled,
       serverNow: Date.now(),
     });
   });

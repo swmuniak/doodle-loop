@@ -7,6 +7,14 @@ import { validateSubmittedImage } from '../../server/imageValidation.js';
 const task={roomId:'secret-room',roundId:'secret-round',step:3,seatId:'secret-seat'};
 const mark=JSON.stringify([['e',50,37,15,20,'p','k',1]]);
 describe('bounded private Gemini bot work',()=>{
+  it('never reserves budget or contacts Gemini for disabled drawing',async()=>{
+    const generate=vi.fn<GeminiTransport['generate']>(async()=> 'Penguin');
+    const reserveGeminiCall=vi.fn(async()=>true);
+    const engine=new GeminiBots({reserveGeminiCall},{generate},null);
+    expect(engine.guessingEnabled).toBe(true);expect(engine.drawingEnabled).toBe(false);
+    expect(await engine.draw(task,'cat')).toBeNull();
+    expect(reserveGeminiCall).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();
+  });
   it('passes only current clue or sanitized PNG and validates rendered assets',async()=>{
     const generate=vi.fn<GeminiTransport['generate']>(async (_system,_parts,kind)=>kind==='draw'?mark:'Penguin holding umbrella');
     const reserveGeminiCall=vi.fn(async()=>true);

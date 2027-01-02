@@ -162,6 +162,8 @@ export class RoomManager {
   }
 
   get geminiEnabled():boolean { return this.gemini.enabled; }
+  get geminiGuessingEnabled():boolean { return this.gemini.guessingEnabled; }
+  get geminiDrawingEnabled():boolean { return this.gemini.drawingEnabled; }
 
   private roomHasActiveBots(room: InternalRoom): boolean {
     if (room.phase === 'LOBBY') {
